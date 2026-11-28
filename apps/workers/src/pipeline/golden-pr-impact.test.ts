@@ -23,6 +23,7 @@ import {
 
 import {
   PULL_REQUEST_IMPACT_ANALYSIS_JOB_TYPE,
+  type ImpactFinding,
   type Job,
   type PersistImpactAnalysisResult,
 } from "@fluxora/shared-types";
@@ -490,6 +491,16 @@ describe.skipIf(!hasDatabase)(
     // =========================================================================
     // Layer D: Determinism & Idempotency Assertions
     // =========================================================================
+    function normalizeFindingsForComparison(
+      findings: readonly ImpactFinding[],
+      impactEvidenceIds: ReadonlySet<string>,
+    ): ImpactFinding[] {
+      return findings.map((finding) => ({
+        ...finding,
+        evidenceIds: (finding.evidenceIds ?? []).filter((id) => !impactEvidenceIds.has(id)),
+      }));
+    }
+
     it("D1. Re-running the pipeline produces identical logical findings and canonical sets", async () => {
       secondImpact = await persistPullRequestImpactAnalysis(pool, {
         organizationId: orgA.id,
@@ -500,6 +511,42 @@ describe.skipIf(!hasDatabase)(
         decayFactor: manifest.decayFactor,
       });
 
+      assert.notEqual(
+        secondImpact.impactAnalysis.id,
+        persistedImpact.impactAnalysis.id,
+        "Distinct executions without a fixed ID must create distinct impact analysis IDs",
+      );
+
+      const impactEvidence1 = await listImpactFindingEvidence(
+        pool,
+        orgA.id,
+        persistedImpact.impactAnalysis.id,
+      );
+      const impactEvidence2 = await listImpactFindingEvidence(
+        pool,
+        orgA.id,
+        secondImpact.impactAnalysis.id,
+      );
+
+      assert.equal(impactEvidence1.length, 49);
+      assert.equal(impactEvidence2.length, 49);
+
+      const impactEvIds1 = new Set(impactEvidence1.map((ev) => ev.id));
+      const impactEvIds2 = new Set(impactEvidence2.map((ev) => ev.id));
+      assert.equal(impactEvIds1.size, 49);
+      assert.equal(impactEvIds2.size, 49);
+
+      for (const ev of impactEvidence1) {
+        assert.equal(ev.metadata?.impactAnalysisId, persistedImpact.impactAnalysis.id);
+      }
+      for (const ev of impactEvidence2) {
+        assert.equal(ev.metadata?.impactAnalysisId, secondImpact.impactAnalysis.id);
+        assert.ok(
+          !impactEvIds1.has(ev.id),
+          `Impact finding evidence ID ${ev.id} must be scoped to its own impact analysis`,
+        );
+      }
+
       const actualDirect1 = persistedImpact.impactAnalysis.directImpact.map((f) => f.node.canonicalId).sort();
       const actualDirect2 = secondImpact.impactAnalysis.directImpact.map((f) => f.node.canonicalId).sort();
       assert.deepEqual(actualDirect2, actualDirect1);
@@ -508,14 +555,38 @@ describe.skipIf(!hasDatabase)(
       const actualDownstream2 = secondImpact.impactAnalysis.downstreamImpact.map((f) => f.node.canonicalId).sort();
       assert.deepEqual(actualDownstream2, actualDownstream1);
 
-      assert.deepEqual(secondImpact.impactAnalysis.affectedApis, persistedImpact.impactAnalysis.affectedApis);
+      assert.deepEqual(
+        normalizeFindingsForComparison(secondImpact.impactAnalysis.directImpact, impactEvIds2),
+        normalizeFindingsForComparison(persistedImpact.impactAnalysis.directImpact, impactEvIds1),
+      );
+      assert.deepEqual(
+        normalizeFindingsForComparison(secondImpact.impactAnalysis.downstreamImpact, impactEvIds2),
+        normalizeFindingsForComparison(persistedImpact.impactAnalysis.downstreamImpact, impactEvIds1),
+      );
+      assert.deepEqual(
+        normalizeFindingsForComparison(secondImpact.impactAnalysis.affectedApis, impactEvIds2),
+        normalizeFindingsForComparison(persistedImpact.impactAnalysis.affectedApis, impactEvIds1),
+      );
+      assert.deepEqual(
+        normalizeFindingsForComparison(secondImpact.impactAnalysis.affectedEvents, impactEvIds2),
+        normalizeFindingsForComparison(persistedImpact.impactAnalysis.affectedEvents, impactEvIds1),
+      );
+      assert.deepEqual(
+        normalizeFindingsForComparison(secondImpact.impactAnalysis.affectedServices, impactEvIds2),
+        normalizeFindingsForComparison(persistedImpact.impactAnalysis.affectedServices, impactEvIds1),
+      );
+
       assert.deepEqual(secondImpact.impactAnalysis.unresolvedFiles, persistedImpact.impactAnalysis.unresolvedFiles);
+      assert.deepEqual(
+        secondImpact.impactAnalysis.workflowImpactSummary,
+        persistedImpact.impactAnalysis.workflowImpactSummary,
+      );
     });
 
     it("D2. Re-running with a stable ID is idempotent and creates 0 duplicate evidence records", async () => {
       const existingId = secondImpact.impactAnalysis.id;
-      const initialEvidenceCount = (await listImpactFindingEvidence(pool, orgA.id, existingId)).length;
-      assert.equal(initialEvidenceCount, 49);
+      const evidenceBefore = await listImpactFindingEvidence(pool, orgA.id, existingId);
+      assert.equal(evidenceBefore.length, 49);
 
       // Count total evidence rows for runA1 before re-run
       const allEvidenceBefore = await listEvidenceForAnalysisRun(pool, orgA.id, runA1.id);
@@ -532,12 +603,27 @@ describe.skipIf(!hasDatabase)(
       });
 
       assert.equal(reRun.impactAnalysis.id, existingId);
-      const evidenceCountAfter = (await listImpactFindingEvidence(pool, orgA.id, existingId)).length;
+      const evidenceAfter = await listImpactFindingEvidence(pool, orgA.id, existingId);
       assert.equal(
-        evidenceCountAfter,
+        evidenceAfter.length,
         49,
         "Re-running analysis with same ID must not create duplicate finding evidence records",
       );
+      assert.deepEqual(
+        evidenceAfter,
+        evidenceBefore,
+        "Re-running analysis with same ID must preserve existing immutable evidence records",
+      );
+      assert.deepEqual(
+        reRun.evidenceRecords.map((e) => e.id).sort(),
+        evidenceBefore.map((e) => e.id).sort(),
+        "Re-running analysis with same ID must produce identical deterministic evidence IDs",
+      );
+      assert.deepEqual(reRun.impactAnalysis.directImpact, secondImpact.impactAnalysis.directImpact);
+      assert.deepEqual(reRun.impactAnalysis.downstreamImpact, secondImpact.impactAnalysis.downstreamImpact);
+      assert.deepEqual(reRun.impactAnalysis.affectedApis, secondImpact.impactAnalysis.affectedApis);
+      assert.deepEqual(reRun.impactAnalysis.affectedEvents, secondImpact.impactAnalysis.affectedEvents);
+      assert.deepEqual(reRun.impactAnalysis.affectedServices, secondImpact.impactAnalysis.affectedServices);
 
       // Total evidence rows for runA1 must remain completely unchanged
       const allEvidenceAfter = await listEvidenceForAnalysisRun(pool, orgA.id, runA1.id);
@@ -545,6 +631,11 @@ describe.skipIf(!hasDatabase)(
         allEvidenceAfter.length,
         allEvidenceBefore.length,
         "Total evidence count must not increase on idempotent re-run",
+      );
+      assert.deepEqual(
+        allEvidenceAfter.map((e) => e.id).sort(),
+        allEvidenceBefore.map((e) => e.id).sort(),
+        "Total evidence IDs for runA1 must remain identical on idempotent re-run",
       );
     });
 
