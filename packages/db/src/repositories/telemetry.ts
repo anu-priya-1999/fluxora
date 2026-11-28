@@ -12,9 +12,14 @@ import {
   TelemetrySourceStatuses,
   type EncryptedConnectionConfig,
   type Observation,
+  type TelemetryAggregationTemporality,
+  type TelemetryMetricKind,
   type TelemetryProvider,
+  type TelemetrySignalType,
   type TelemetrySource,
   type TelemetrySourceStatus,
+  type TelemetrySpanKind,
+  type TelemetrySpanStatusCode,
 } from "@fluxora/shared-types";
 import type pg from "pg";
 
@@ -110,6 +115,19 @@ interface ObservationRow {
   value: string;
   observed_at: Date;
   created_at: Date;
+  service_name: string | null;
+  signal_type: string | null;
+  metric_kind: string | null;
+  aggregation_temporality: string | null;
+  is_monotonic: boolean | null;
+  trace_id: string | null;
+  span_id: string | null;
+  parent_span_id: string | null;
+  span_kind: string | null;
+  span_status_code: string | null;
+  span_status_message: string | null;
+  start_time: Date | null;
+  end_time: Date | null;
 }
 
 const TELEMETRY_SOURCE_COLUMNS = `
@@ -130,7 +148,20 @@ const OBSERVATION_COLUMNS = `
   metric_name,
   value::text AS value,
   observed_at,
-  created_at
+  created_at,
+  service_name,
+  signal_type,
+  metric_kind,
+  aggregation_temporality,
+  is_monotonic,
+  trace_id,
+  span_id,
+  parent_span_id,
+  span_kind,
+  span_status_code,
+  span_status_message,
+  start_time,
+  end_time
 `;
 
 function assertUuid(value: string, label: string): void {
@@ -230,6 +261,19 @@ function mapObservationRow(row: ObservationRow): Observation {
     value: row.value,
     observedAt: row.observed_at,
     createdAt: row.created_at,
+    serviceName: row.service_name,
+    signalType: row.signal_type as TelemetrySignalType | null,
+    metricKind: row.metric_kind as TelemetryMetricKind | null,
+    aggregationTemporality: row.aggregation_temporality as TelemetryAggregationTemporality | null,
+    isMonotonic: row.is_monotonic,
+    traceId: row.trace_id,
+    spanId: row.span_id,
+    parentSpanId: row.parent_span_id,
+    spanKind: row.span_kind as TelemetrySpanKind | null,
+    spanStatusCode: row.span_status_code as TelemetrySpanStatusCode | null,
+    spanStatusMessage: row.span_status_message,
+    startTime: row.start_time,
+    endTime: row.end_time,
   };
 }
 

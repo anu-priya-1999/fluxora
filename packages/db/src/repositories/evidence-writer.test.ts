@@ -6,6 +6,7 @@ import { loadRootEnvFile } from "../cli/env.ts";
 import { runMigrations } from "../migrate/runner.ts";
 import { closePool, getPool } from "../pool.ts";
 import {
+  EvidenceIntegrityError,
   EvidenceValidationError,
   EvidenceWriter,
   createAnalysisRun,
@@ -319,6 +320,18 @@ describe("Global Step 29: Evidence Writer & CI Evidence Lint", () => {
       const all = await listEvidenceForAnalysisRun(pool, orgA.id, runA.id);
       const matching = all.filter((ev) => ev.id === input.id);
       assert.equal(matching.length, 1);
+
+      const conflicting = {
+        ...input,
+        relationshipDescription: "Attempted mutation of existing evidence",
+      };
+      await assert.rejects(
+        () => EvidenceWriter.writeEvidence(pool, conflicting),
+        EvidenceIntegrityError,
+      );
+
+      const fetched = await getEvidenceById(pool, orgA.id, input.id!);
+      assert.equal(fetched?.relationshipDescription, "Idempotency test evidence");
     });
 
     it("5. Batch evidence writing is deterministic and idempotent", async () => {

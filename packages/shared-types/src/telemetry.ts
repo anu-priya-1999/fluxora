@@ -40,6 +40,37 @@ export interface TelemetrySource {
   updatedAt: Date;
 }
 
+export const TelemetrySignalTypes = ["metric", "trace"] as const;
+
+export type TelemetrySignalType = (typeof TelemetrySignalTypes)[number];
+
+export const TelemetryMetricKinds = ["gauge", "sum"] as const;
+
+export type TelemetryMetricKind = (typeof TelemetryMetricKinds)[number];
+
+export const TelemetrySpanKinds = [
+  "unspecified",
+  "internal",
+  "server",
+  "client",
+  "producer",
+  "consumer",
+] as const;
+
+export type TelemetrySpanKind = (typeof TelemetrySpanKinds)[number];
+
+export const TelemetrySpanStatusCodes = ["unset", "ok", "error"] as const;
+
+export type TelemetrySpanStatusCode = (typeof TelemetrySpanStatusCodes)[number];
+
+export const TelemetryAggregationTemporalities = [
+  "delta",
+  "cumulative",
+] as const;
+
+export type TelemetryAggregationTemporality =
+  (typeof TelemetryAggregationTemporalities)[number];
+
 export interface Observation {
   id: string;
   telemetrySourceId: string;
@@ -51,4 +82,97 @@ export interface Observation {
   value: string;
   observedAt: Date;
   createdAt: Date;
+  /** Preserved runtime service identity (`service.name`) when ingested via OTLP. */
+  serviceName?: string | null;
+  signalType?: TelemetrySignalType | null;
+  metricKind?: TelemetryMetricKind | null;
+  aggregationTemporality?: TelemetryAggregationTemporality | null;
+  isMonotonic?: boolean | null;
+  traceId?: string | null;
+  spanId?: string | null;
+  parentSpanId?: string | null;
+  spanKind?: TelemetrySpanKind | null;
+  spanStatusCode?: TelemetrySpanStatusCode | null;
+  spanStatusMessage?: string | null;
+  startTime?: Date | null;
+  endTime?: Date | null;
+}
+
+/** Deterministic service-name correlation outcome for Step 68. */
+export const TelemetryCorrelationMatchTypes = [
+  "exact",
+  "normalized",
+  "ambiguous",
+  "unmatched",
+  "no_graph_snapshot",
+] as const;
+
+export type TelemetryCorrelationMatchType =
+  (typeof TelemetryCorrelationMatchTypes)[number];
+
+export interface TelemetryCorrelationResult {
+  readonly serviceName: string;
+  readonly normalizedServiceName: string;
+  readonly matchType: TelemetryCorrelationMatchType;
+  readonly nodeId: string | null;
+  readonly nodeName: string | null;
+  readonly confidence: number;
+  readonly analysisRunId: string | null;
+  readonly candidateNodeIds: readonly string[];
+  readonly evidenceId: string | null;
+}
+
+export interface NormalizedTelemetryObservation {
+  readonly serviceName: string;
+  readonly metricName: string;
+  readonly value: string;
+  readonly observedAt: Date;
+  readonly signalType: TelemetrySignalType;
+  readonly metricKind?: TelemetryMetricKind | undefined;
+  readonly aggregationTemporality?: TelemetryAggregationTemporality | undefined;
+  readonly isMonotonic?: boolean | undefined;
+  readonly traceId?: string | undefined;
+  readonly spanId?: string | undefined;
+  readonly parentSpanId?: string | undefined;
+  readonly spanKind?: TelemetrySpanKind | undefined;
+  readonly spanStatusCode?: TelemetrySpanStatusCode | undefined;
+  readonly spanStatusMessage?: string | undefined;
+  readonly startTime?: Date | undefined;
+  readonly endTime?: Date | undefined;
+}
+
+export interface TelemetryIngestItemError {
+  readonly signalType: "trace" | "metric";
+  readonly resourceIndex: number;
+  readonly itemIndex: number;
+  readonly code: string;
+  readonly message: string;
+}
+
+export const TELEMETRY_INGEST_MAX_BODY_BYTES = 1_048_576; // 1 MiB
+export const TELEMETRY_INGEST_MAX_OBSERVATIONS = 500;
+export const TELEMETRY_INGEST_MAX_RESOURCES = 50;
+
+export interface OtlpExportTracePartialSuccess {
+  readonly rejectedSpans: number;
+  readonly errorMessage?: string | undefined;
+}
+
+export interface OtlpExportTraceServiceResponse {
+  readonly partialSuccess?: OtlpExportTracePartialSuccess | undefined;
+}
+
+export interface OtlpExportMetricsPartialSuccess {
+  readonly rejectedDataPoints: number;
+  readonly errorMessage?: string | undefined;
+}
+
+export interface OtlpExportMetricsServiceResponse {
+  readonly partialSuccess?: OtlpExportMetricsPartialSuccess | undefined;
+}
+
+export interface OtlpStatusErrorResponse {
+  readonly code: number;
+  readonly message: string;
+  readonly details?: readonly Record<string, unknown>[] | undefined;
 }

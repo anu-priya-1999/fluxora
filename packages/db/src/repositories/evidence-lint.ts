@@ -197,6 +197,7 @@ function checkFunctionForEvidenceCompliance(
     funcText.includes("createEdgeEvidence") ||
     funcText.includes("createImpactFindingEvidence") ||
     funcText.includes("createSimulationStateEvidence") ||
+    funcText.includes("createTelemetryCorrelationEvidence") ||
     funcText.includes("createEvidenceInput") ||
     funcText.includes("persistGraphBuild") ||
     funcText.includes("buildAndPersistGraph") ||

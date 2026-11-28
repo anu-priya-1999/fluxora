@@ -79,4 +79,5 @@ export * from "./repositories/simulation-rules.ts";
 export * from "./repositories/simulation-engine.ts";
 export * from "./repositories/ai-analysis.ts";
 export * from "./repositories/telemetry.ts";
+export * from "./repositories/telemetry-correlation.ts";
 

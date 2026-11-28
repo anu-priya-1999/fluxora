@@ -247,6 +247,16 @@ GET  /api/v1/simulations/:id
 GET /api/v1/jobs/:id
 ```
 
+### Runtime telemetry ingestion (Step 68)
+
+```
+POST /api/v1/telemetry/sources/:id/ingest
+```
+
+Signal-specific OTLP/HTTP JSON endpoint (`Content-Type: application/json`, optional `Content-Encoding: gzip`) accepting either `ExportTraceServiceRequest` (`resourceSpans`) or `ExportMetricsServiceRequest` (`resourceMetrics`, never both in a single request), bounded to `1 MiB` (enforced before and after decompression), `50` resource groups, and `500` observations per batch. Extracts `service.name`, preserves span topology (`traceId`, `spanId`, `parentSpanId`, `spanKind`, `spanStatusCode`, `spanStatusMessage`, `startTime`, `endTime`) alongside duration/error observations and supported scalar metrics (`gauge` and `sum` with `DELTA`/`CUMULATIVE` temporality and `isMonotonic`, explicitly rejecting `histogram`/`exponentialHistogram`/`summary`), deterministically correlates against eligible `service`/`application` `GraphNode`s in the repository's latest completed/partial `AnalysisRun`, writes immutable `telemetry_correlation` evidence via `EvidenceWriter` (append-only `ON CONFLICT (id) DO NOTHING` with content verification), and persists `Observation` rows (including metric semantics and trace topology via Migration `0030`) with at-least-once delivery semantics. Returns `200 OK` with `ExportTraceServiceResponse` (`partialSuccess.rejectedSpans` on partial failure) or `ExportMetricsServiceResponse` (`partialSuccess.rejectedDataPoints` on partial failure), and OTLP `google.rpc.Status` (`{ code, message, details? }`) on error.
+
+Standard OpenTelemetry exporters can target this non-default route directly by setting `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` (or the exporter `url` option) to `https://<api-host>/api/v1/telemetry/sources/<id>/ingest` with `Authorization: Bearer <token>`.
+
 ## 7.3 Cross-cutting API conventions
 
 - **Auth:** Bearer JWT (session token from auth provider) on every request; `organization_id` derived from token, never trusted from client payload.

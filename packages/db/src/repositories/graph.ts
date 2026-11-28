@@ -28,14 +28,14 @@ import type pg from "pg";
 
 import { withTenant } from "../tenant.ts";
 import { createEventClient } from "./event.ts";
-import { EvidenceWriter } from "./evidence-writer.ts";
+import { EvidenceIntegrityError, EvidenceWriter } from "./evidence-writer.ts";
 import {
   computeGraphDiff,
   resolveAnalysisRunCorrelationTx,
   resolvePreviousGraphStateTx,
 } from "./graph-diff.ts";
 
-export { EvidenceWriter };
+export { EvidenceIntegrityError, EvidenceWriter };
 
 
 const UUID_REGEX =

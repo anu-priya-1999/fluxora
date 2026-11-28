@@ -13977,3 +13977,27 @@ Global Step 67 begins **Phase 10 — Runtime Telemetry** by implementing the per
 
 ### 3. Verification Suite
 - `packages/db/src/repositories/telemetry.test.ts`: 12 integration and migration tests verifying `0029` idempotency, schema/indexes/policies, provider/status/encrypted-envelope constraints, `NUMERIC` precision, UTC `observed_at`, cross-repository/cross-tenant node rejection, `ON DELETE SET NULL (node_id)` unmapping, and `FORCE ROW LEVEL SECURITY` under `fluxora_rls_test`.
+
+---
+
+## Global Step 68: OpenTelemetry Ingestion & GraphNode Correlation
+
+### 1. Objective and Architectural Context
+Global Step 68 builds the OTLP/HTTP JSON ingestion endpoint and deterministic `service.name`-to-`GraphNode` correlation layer on top of Step 67's `telemetry_sources` and `observations` foundation (`docs/architecture/07-api-architecture.md`, ADR-021).
+
+### 2. Implemented Components
+- **Shared Types (`packages/shared-types/src/graph.ts`, `packages/shared-types/src/telemetry.ts`)**:
+  - Added `"telemetry_correlation"` to `EvidenceSubjectTypes`.
+  - Added `TelemetryCorrelationMatchType`, `TelemetryCorrelationResult`, `NormalizedTelemetryObservation`, `TelemetrySignalType`, `TelemetryMetricKind`, `TelemetryAggregationTemporality`, `TelemetrySpanKind`, `TelemetrySpanStatusCode`, `OtlpExportTraceServiceResponse`, `OtlpExportMetricsServiceResponse`, `OtlpStatusErrorResponse`, and bounded ingestion constants (`1 MiB` body, `50` resources, `500` observations).
+- **Forward-Only Schema Extension (`packages/db/migrations/0030_telemetry_semantic_and_trace_preservation.sql`)**:
+  - Extends `public.observations` with nullable semantic and trace-topology columns (`service_name`, `signal_type`, `metric_kind`, `aggregation_temporality`, `is_monotonic`, `trace_id`, `span_id`, `parent_span_id`, `span_kind`, `span_status_code`, `span_status_message`, `start_time`, `end_time`), `CHECK` constraints enforcing `sum`/`gauge` semantic invariants and span time ordering, and a partial index `observations_source_trace_span_idx`.
+- **Deterministic Correlation & Immutable Evidence (`packages/db/src/repositories/telemetry-correlation.ts`, `packages/db/src/repositories/evidence-writer.ts`)**:
+  - `correlateServiceNameToGraphNodes`: Exact (`0.95` confidence — case-sensitive trimmed match; `< 1.0` because name equality does not prove deployment/environment identity), normalized (`0.75` confidence — case-insensitive separator-normalized match; lower due to potential collisions), ambiguous (`0` confidence, `node_id = null` — never guesses), and unmatched (`0` confidence, `node_id = null`).
+  - `EvidenceWriter.createTelemetryCorrelationEvidence` & `EvidenceWriter.writeEvidenceSingleTx`: Deterministic `telemetry_correlation` evidence (`provenance: "runtime-observed"`, `inferred: true`, omitting mutable per-batch `observationCount` from `metadata`) persisted with append-only immutable duplicate handling (`ON CONFLICT (id) DO NOTHING` + exact content verification; raises `EvidenceIntegrityError` if the same deterministic ID is reused with different content).
+  - `ingestTelemetryObservations`: Single `withTenant` transaction resolving the active telemetry source, correlating services, writing immutable evidence, and batch-inserting `observations` with metric semantics and trace topology preserved under at-least-once semantics.
+- **HTTP Ingestion Endpoint (`apps/api/src/http/telemetry-ingest-request.ts`, `apps/api/src/http/telemetry-ingest.ts`, `apps/api/src/http/server.ts`)**:
+  - `POST /api/v1/telemetry/sources/:id/ingest`: Clerk JWT auth, signal-specific OTLP/HTTP JSON (`ExportTraceServiceRequest` -> `ExportTraceServiceResponse`, `ExportMetricsServiceRequest` -> `ExportMetricsServiceResponse`, `partialSuccess.rejectedSpans` / `partialSuccess.rejectedDataPoints`, `google.rpc.Status` errors), `Content-Encoding: gzip` decompression with `1 MiB` post-decompression limit (`415` on unsupported encodings), `gauge`/`sum` (`DELTA`/`CUMULATIVE`, `isMonotonic`) support with explicit rejection of `histogram`/`exponentialHistogram`/`summary`, full span topology extraction (`traceId`, `spanId`, `parentSpanId`, `spanKind`, `spanStatusCode`, `spanStatusMessage`, `startTime`, `endTime`), and OpenTelemetry span tracing without logging raw telemetry payloads. Standard exporters can target this route via `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`.
+
+### 3. Verification Suite
+- `packages/db/src/repositories/telemetry-correlation.test.ts` & `packages/db/src/repositories/evidence-writer.test.ts`: Unit and PostgreSQL RLS integration tests covering exact, normalized, ambiguous, unmatched, cross-repository, cross-tenant, disabled-source, no-snapshot, duplicate-delivery at-least-once observations, immutable `EvidenceWriter` duplicate handling (`EvidenceIntegrityError` on conflicting content), metric semantic round-trip, and trace topology round-trip.
+- `apps/api/src/http/telemetry-ingest.test.ts`: HTTP contract tests covering standard OTLP trace/metric requests and responses, combined-signal rejection, `partialSuccess.rejectedSpans`/`rejectedDataPoints`, gzip compression, decompression-bomb/unsupported-encoding rejection, histogram rejection, duplicate delivery, auth/tenant/status errors, and DB failure handling.

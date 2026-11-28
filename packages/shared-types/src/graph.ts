@@ -128,6 +128,7 @@ export const EvidenceSubjectTypes = [
   "graph_edge",
   "impact_finding",
   "simulation_state",
+  "telemetry_correlation",
 ] as const;
 
 export type EvidenceSubjectType = (typeof EvidenceSubjectTypes)[number] | (string & {});

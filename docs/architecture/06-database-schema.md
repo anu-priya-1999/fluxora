@@ -166,16 +166,18 @@ Append-only. Never updated in place — a re-analysis produces new Evidence rows
 - **RLS & Isolation**: `ENABLE ROW LEVEL SECURITY` & `FORCE ROW LEVEL SECURITY` using `fluxora_repository_in_current_tenant(repository_id)` for `SELECT`, `INSERT`, `UPDATE`, `DELETE`.
 - **Security**: Plaintext credentials/JSON are rejected at both repository and DB `CHECK` boundaries; KMS envelope encryption in `packages/infrastructure` must be wired before storing real provider credentials in later Phase 10 steps.
 
-### Observation (Migration 0029 — Step 67)
-`id (UUID PK), telemetry_source_id (UUID), repository_id (UUID FK -> repositories ON DELETE CASCADE), node_id (nullable UUID), metric_name (TEXT 1..255 trimmed), value (NUMERIC finite), observed_at (TIMESTAMPTZ UTC), created_at (TIMESTAMPTZ)`
+### Observation (Migrations 0029 & 0030 — Steps 67–68)
+`id (UUID PK), telemetry_source_id (UUID), repository_id (UUID FK -> repositories ON DELETE CASCADE), node_id (nullable UUID), metric_name (TEXT 1..255 trimmed), value (NUMERIC finite), observed_at (TIMESTAMPTZ UTC), created_at (TIMESTAMPTZ), service_name (nullable TEXT), signal_type (nullable TEXT: 'metric' | 'trace'), metric_kind (nullable TEXT: 'gauge' | 'sum'), aggregation_temporality (nullable TEXT: 'delta' | 'cumulative'), is_monotonic (nullable BOOLEAN), trace_id (nullable TEXT), span_id (nullable TEXT), parent_span_id (nullable TEXT), span_kind (nullable TEXT: 'unspecified' | 'internal' | 'server' | 'client' | 'producer' | 'consumer'), span_status_code (nullable TEXT: 'unset' | 'ok' | 'error'), span_status_message (nullable TEXT), start_time (nullable TIMESTAMPTZ), end_time (nullable TIMESTAMPTZ)`
 - **Constraints & Indexes**:
   - `FOREIGN KEY (repository_id, telemetry_source_id) REFERENCES telemetry_sources (repository_id, id) ON DELETE CASCADE`
   - `FOREIGN KEY (repository_id, node_id) REFERENCES graph_nodes (repository_id, id) ON DELETE SET NULL (node_id)` (nullable `node_id` supports unmapped observations prior to correlation and unmaps cleanly if a `GraphNode` is pruned; prevents cross-repository and cross-tenant node linking)
+  - Metric semantic `CHECK` constraints (`observations_metric_sum_semantics_check`, `observations_metric_gauge_semantics_check`) and span time ordering (`observations_span_time_order_check`) added in Migration 0030.
   - Authoritative `BEFORE INSERT` `repository_id` derivation trigger from `telemetry_sources` and `BEFORE UPDATE` immutability trigger on `repository_id` and `telemetry_source_id`.
   - `observations_source_observed_at_idx ON (telemetry_source_id, observed_at DESC, id DESC)`
   - `observations_source_metric_observed_at_idx ON (telemetry_source_id, metric_name, observed_at DESC, id DESC)`
   - `observations_node_observed_at_idx ON (node_id, observed_at DESC, id DESC) WHERE node_id IS NOT NULL`
   - `observations_repository_node_idx ON (repository_id, node_id) WHERE node_id IS NOT NULL`
+  - `observations_source_trace_span_idx ON (telemetry_source_id, trace_id, span_id) WHERE trace_id IS NOT NULL`
 - **RLS & Isolation**: `ENABLE ROW LEVEL SECURITY` & `FORCE ROW LEVEL SECURITY` using `fluxora_repository_in_current_tenant(repository_id)`.
 
 ## 6.4 Design rationale: typed nodes vs. per-type tables

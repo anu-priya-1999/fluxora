@@ -59,6 +59,14 @@ import {
   type ChatQueryHandlerDependencies,
 } from "./chat-query.ts";
 import {
+  handleTelemetryIngest,
+  type TelemetryIngestHandlerDependencies,
+} from "./telemetry-ingest.ts";
+import {
+  isTelemetryIngestPath,
+  matchTelemetryIngestPath,
+} from "./telemetry-ingest-request.ts";
+import {
   isAIAnalysisGetPath,
   isImpactAnalysisGetPath,
   isPullRequestAnalyzeImpactPath,
@@ -95,6 +103,7 @@ export interface CreateApiServerOptions {
   simulationDeps?: SimulationHandlerDependencies;
   aiAnalysisDeps?: AIAnalysisHandlerDependencies;
   chatQueryDeps?: ChatQueryHandlerDependencies;
+  telemetryIngestDeps?: TelemetryIngestHandlerDependencies;
 }
 
 export function createApiServer(
@@ -128,6 +137,10 @@ export function createApiServer(
     optionsOrWs && "chatQueryDeps" in optionsOrWs
       ? optionsOrWs.chatQueryDeps
       : undefined;
+  const telemetryIngestDeps =
+    optionsOrWs && "telemetryIngestDeps" in optionsOrWs
+      ? optionsOrWs.telemetryIngestDeps
+      : undefined;
 
   const githubAppConfig = loadGithubAppConfig();
   const allowedWebOrigins = loadAllowedWebOrigins();
@@ -144,6 +157,7 @@ export function createApiServer(
       simulationDeps,
       aiAnalysisDeps,
       chatQueryDeps,
+      telemetryIngestDeps,
     ).catch(
       (error: unknown) => {
         if (res.headersSent) {
@@ -178,6 +192,7 @@ async function handleRequest(
   simulationDeps?: SimulationHandlerDependencies,
   aiAnalysisDeps?: AIAnalysisHandlerDependencies,
   chatQueryDeps?: ChatQueryHandlerDependencies,
+  telemetryIngestDeps?: TelemetryIngestHandlerDependencies,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
@@ -473,6 +488,35 @@ async function handleRequest(
     }
   }
 
+  if (isTelemetryIngestPath(path)) {
+    const origin = headerValue(req.headers.origin);
+    const corsHeaders = corsHeadersForAllowedOrigin(origin, allowedWebOrigins);
+
+    if (method === "OPTIONS") {
+      const preflight = githubInstallationPreflight(origin, allowedWebOrigins);
+      applyCorsHeaders(res, preflight.headers);
+      res.writeHead(preflight.status, responseHeaders({}));
+      res.end();
+      return;
+    }
+
+    applyCorsHeaders(res, corsHeaders);
+
+    if (method === "POST") {
+      const match = matchTelemetryIngestPath(path);
+      if (match !== null) {
+        await handleTelemetryIngest(
+          req,
+          res,
+          match.telemetrySourceId,
+          sendJson,
+          telemetryIngestDeps,
+        );
+        return;
+      }
+    }
+  }
+
   if (isKnownPath(path)) {
     sendJson(res, 405, {
       error: {
@@ -617,7 +661,8 @@ function isKnownPath(path: string): boolean {
     isScenarioRunPath(path) ||
     isSimulationGetPath(path) ||
     isSimulationResultsGetPath(path) ||
-    isChatQueryPath(path)
+    isChatQueryPath(path) ||
+    isTelemetryIngestPath(path)
   );
 }
 

@@ -8,11 +8,20 @@ import type {
   ImpactFinding,
   SimulationResultState,
   SourceLocation,
+  TelemetryCorrelationMatchType,
 } from "@fluxora/shared-types";
 import type pg from "pg";
 
 import { withTenant } from "../tenant.ts";
 import { EvidenceValidationError } from "./graph.ts";
+
+export class EvidenceIntegrityError extends Error {
+  readonly code = "evidence_integrity_error";
+  constructor(message: string) {
+    super(message);
+    this.name = "EvidenceIntegrityError";
+  }
+}
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -232,10 +241,14 @@ export class EvidenceWriter {
       supportingEvidenceIds: params.finding.evidenceIds ?? [],
     };
 
-    const id = params.id;
+    const id =
+      params.id ??
+      EvidenceWriter.generateDeterministicUuid(
+        `${params.analysisRunId}:evidence:impact_finding:${params.impactAnalysisId}:${node.id}:${filePath}:${description}`,
+      );
 
     return EvidenceWriter.createEvidenceInput({
-      ...(id ? { id } : {}),
+      id,
       organizationId: params.organizationId,
       analysisRunId: params.analysisRunId,
       subjectType: "impact_finding",
@@ -326,6 +339,74 @@ export class EvidenceWriter {
       columnEnd: params.columnEnd ?? null,
       relationshipDescription: description,
       confidence: params.confidence ?? 1.0,
+      metadata,
+    });
+  }
+
+  /**
+   * Constructs Evidence for a runtime telemetry-to-GraphNode correlation (Phase 10 Step 68).
+   * Preserves explicit mapping confidence, runtime-observed provenance, and distinguishes
+   * exact, normalized, ambiguous, and unmatched outcomes without altering static graph truth.
+   */
+  static createTelemetryCorrelationEvidence(params: {
+    organizationId: string;
+    analysisRunId: string;
+    telemetrySourceId: string;
+    repositoryId: string;
+    serviceName: string;
+    normalizedServiceName: string;
+    matchType: TelemetryCorrelationMatchType;
+    nodeId: string | null;
+    nodeName: string | null;
+    nodeType?: string | null | undefined;
+    canonicalId?: string | null | undefined;
+    filePath?: string | null | undefined;
+    confidence: number;
+    candidateNodeIds: readonly string[];
+    observationCount?: number | undefined;
+    id?: string | undefined;
+  }): CreateEvidenceInput {
+    const filePath =
+      params.filePath && params.filePath.trim().length > 0
+        ? params.filePath.trim()
+        : "runtime://otel";
+
+    const subjectId = params.nodeId ?? params.telemetrySourceId;
+    const description =
+      params.nodeId !== null && params.nodeName !== null
+        ? `Runtime OTel service '${params.serviceName}' (source ${params.telemetrySourceId}) ${params.matchType}-matched GraphNode '${params.nodeName}' (${params.nodeType ?? "service"}) with confidence ${params.confidence}.`
+        : `Runtime OTel service '${params.serviceName}' (source ${params.telemetrySourceId}) was ${params.matchType} during correlation in analysis run ${params.analysisRunId}.`;
+
+    // Omit per-batch mutable counters (such as observationCount) so repeated
+    // deliveries for the same deterministic correlation remain strictly immutable.
+    const metadata: Record<string, unknown> = {
+      provenance: "runtime-observed",
+      inferred: true,
+      matchType: params.matchType,
+      telemetrySourceId: params.telemetrySourceId,
+      repositoryId: params.repositoryId,
+      serviceName: params.serviceName,
+      normalizedServiceName: params.normalizedServiceName,
+      nodeId: params.nodeId,
+      candidateNodeIds: [...params.candidateNodeIds],
+    };
+
+    const deterministicId =
+      params.id ??
+      EvidenceWriter.generateDeterministicUuid(
+        `telemetry_correlation:${params.analysisRunId}:${params.telemetrySourceId}:${params.serviceName}:${params.matchType}:${params.nodeId ?? "null"}`,
+      );
+
+    return EvidenceWriter.createEvidenceInput({
+      id: deterministicId,
+      organizationId: params.organizationId,
+      analysisRunId: params.analysisRunId,
+      subjectType: "telemetry_correlation",
+      subjectId,
+      filePath,
+      symbolId: params.canonicalId ?? params.serviceName,
+      relationshipDescription: description,
+      confidence: params.confidence,
       metadata,
     });
   }
@@ -433,18 +514,7 @@ export class EvidenceWriter {
            line_start, line_end, column_start, column_end, relationship_description, confidence, metadata
          )
          VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
-         ON CONFLICT (id) DO UPDATE
-           SET subject_type = EXCLUDED.subject_type,
-               subject_id = EXCLUDED.subject_id,
-               file_path = EXCLUDED.file_path,
-               symbol_id = EXCLUDED.symbol_id,
-               line_start = EXCLUDED.line_start,
-               line_end = EXCLUDED.line_end,
-               column_start = EXCLUDED.column_start,
-               column_end = EXCLUDED.column_end,
-               relationship_description = EXCLUDED.relationship_description,
-               confidence = EXCLUDED.confidence,
-               metadata = EXCLUDED.metadata
+         ON CONFLICT (id) DO NOTHING
          RETURNING id, analysis_run_id, subject_type, subject_id, file_path, symbol_id,
                    line_start, line_end, column_start, column_end, relationship_description, confidence, metadata, created_at`;
 
@@ -482,10 +552,36 @@ export class EvidenceWriter {
 
     const res = await client.query<EvidenceRow>(query, params);
     const row = res.rows[0];
-    if (!row) {
+    if (row) {
+      return EvidenceWriter.mapEvidenceRow(row);
+    }
+
+    if (input.id === undefined) {
       throw new Error("Evidence write returned no row");
     }
-    return EvidenceWriter.mapEvidenceRow(row);
+
+    // Conflict on deterministic ID: verify existing immutable record matches exactly
+    const existingRes = await client.query<EvidenceRow>(
+      `SELECT id, analysis_run_id, subject_type, subject_id, file_path, symbol_id,
+              line_start, line_end, column_start, column_end, relationship_description, confidence, metadata, created_at
+       FROM evidence
+       WHERE id = $1::uuid`,
+      [input.id],
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      throw new EvidenceIntegrityError(
+        `Evidence record '${input.id}' already exists in an inaccessible scope and cannot be overwritten.`,
+      );
+    }
+
+    if (!EvidenceWriter.matchesImmutableContent(existing, input)) {
+      throw new EvidenceIntegrityError(
+        `Evidence record '${input.id}' already exists with different immutable content.`,
+      );
+    }
+
+    return EvidenceWriter.mapEvidenceRow(existing);
   }
 
   /**
@@ -526,6 +622,59 @@ export class EvidenceWriter {
       throw new Error("EvidenceWriter instance requires a pg.Pool parameter");
     }
     return EvidenceWriter.writeEvidenceBatch(this.pool, organizationId, records);
+  }
+
+  private static matchesImmutableContent(
+    existing: EvidenceRow,
+    input: CreateEvidenceInput,
+  ): boolean {
+    const expectedSymbolId = input.symbolId ? input.symbolId.trim() : null;
+    const expectedConfidence = input.confidence ?? 1.0;
+
+    return (
+      existing.analysis_run_id === input.analysisRunId &&
+      existing.subject_type === input.subjectType.trim() &&
+      existing.subject_id === input.subjectId &&
+      existing.file_path === input.filePath.trim() &&
+      existing.symbol_id === expectedSymbolId &&
+      existing.line_start === (input.lineStart ?? null) &&
+      existing.line_end === (input.lineEnd ?? null) &&
+      existing.column_start === (input.columnStart ?? null) &&
+      existing.column_end === (input.columnEnd ?? null) &&
+      existing.relationship_description === input.relationshipDescription.trim() &&
+      existing.confidence === expectedConfidence &&
+      EvidenceWriter.canonicalJsonEqual(existing.metadata ?? {}, input.metadata ?? {})
+    );
+  }
+
+  private static canonicalJsonEqual(a: unknown, b: unknown): boolean {
+    if (Object.is(a, b)) {
+      return true;
+    }
+    if (typeof a !== typeof b || a === null || b === null) {
+      return false;
+    }
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+        return false;
+      }
+      return a.every((item, idx) => EvidenceWriter.canonicalJsonEqual(item, b[idx]));
+    }
+    if (typeof a === "object" && typeof b === "object") {
+      const aObj = a as Record<string, unknown>;
+      const bObj = b as Record<string, unknown>;
+      const aKeys = Object.keys(aObj).filter((k) => aObj[k] !== undefined);
+      const bKeys = Object.keys(bObj).filter((k) => bObj[k] !== undefined);
+      if (aKeys.length !== bKeys.length) {
+        return false;
+      }
+      return aKeys.every(
+        (key) =>
+          Object.prototype.hasOwnProperty.call(bObj, key) &&
+          EvidenceWriter.canonicalJsonEqual(aObj[key], bObj[key]),
+      );
+    }
+    return false;
   }
 
   private static mapEvidenceRow(row: EvidenceRow): EvidenceRecord {
