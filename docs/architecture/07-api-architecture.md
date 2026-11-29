@@ -257,6 +257,10 @@ Signal-specific OTLP/HTTP JSON endpoint (`Content-Type: application/json`, optio
 
 Standard OpenTelemetry exporters can target this non-default route directly by setting `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` (or the exporter `url` option) to `https://<api-host>/api/v1/telemetry/sources/<id>/ingest` with `Authorization: Bearer <token>`.
 
+### Runtime graph enrichment in `POST /api/v1/graph/query` (Step 69)
+
+`POST /api/v1/graph/query` includes runtime edge enrichment by default (opt-out via `"include_runtime_enrichment": false`). Each returned edge exposes `static_confidence`, `effective_confidence`, `statically_verified`, `runtime_corroborated`, `runtime_evidence_count`, `last_observed_at`, and `evidence_ids`, clearly distinguishing static-only, runtime-corroborated static, and runtime-only (`statically_verified: false`, `static_confidence: null`) relationships. Trace ingestion atomically enqueues `telemetry.enrich` worker jobs via `enqueueJobTx` inside the telemetry persistence transaction (so enqueue failure rolls back the ingestion transaction, and committed trace ingestions are guaranteed a durable enrichment job when a completed/partial `AnalysisRun` exists).
+
 ## 7.3 Cross-cutting API conventions
 
 - **Auth:** Bearer JWT (session token from auth provider) on every request; `organization_id` derived from token, never trusted from client payload.

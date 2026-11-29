@@ -176,3 +176,84 @@ export interface OtlpStatusErrorResponse {
   readonly message: string;
   readonly details?: readonly Record<string, unknown>[] | undefined;
 }
+
+/** Phase 10 Step 69: Runtime Graph Confidence Enrichment contracts. */
+export const RUNTIME_ENRICHMENT_POLICY_VERSION = "runtime-enrichment-v1" as const;
+
+export const RuntimeEdgeRelationshipCategories = [
+  "corroborated",
+  "runtime_only",
+] as const;
+
+export type RuntimeEdgeRelationshipCategory =
+  (typeof RuntimeEdgeRelationshipCategories)[number];
+
+export interface RuntimeEdgeEnrichment {
+  readonly id: string;
+  readonly repositoryId: string;
+  readonly analysisRunId: string;
+  readonly sourceNodeId: string;
+  readonly targetNodeId: string;
+  readonly edgeType: string;
+  readonly matchedStaticEdgeId: string | null;
+  readonly relationshipCategory: RuntimeEdgeRelationshipCategory;
+  readonly provenance: "runtime-observed";
+  readonly staticallyVerified: boolean;
+  readonly staticConfidence: number | null;
+  readonly effectiveConfidence: number;
+  readonly runtimeConfidence: number;
+  readonly observationCount: number;
+  readonly distinctTraceCount: number;
+  readonly distinctSpanCount: number;
+  readonly errorSpanCount: number;
+  readonly telemetrySourceIds: readonly string[];
+  readonly correlationPolicyVersion: string;
+  readonly firstObservedAt: Date;
+  readonly lastObservedAt: Date;
+  readonly metadata: Record<string, unknown>;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface ReconstructedSpan {
+  readonly traceId: string;
+  readonly spanId: string;
+  readonly parentSpanId: string | null;
+  readonly serviceName: string;
+  readonly nodeId: string | null;
+  readonly mappingConfidence: number;
+  readonly telemetrySourceId: string;
+  readonly spanKind: TelemetrySpanKind;
+  readonly spanStatusCode: TelemetrySpanStatusCode;
+  readonly startTime: Date;
+  readonly endTime: Date;
+  readonly observationCount: number;
+}
+
+export interface ReconstructedServiceCall {
+  readonly sourceNodeId: string;
+  readonly targetNodeId: string;
+  readonly edgeType: "CALLS";
+  readonly distinctTraceIds: readonly string[];
+  readonly distinctSpanIds: readonly string[];
+  readonly observationCount: number;
+  readonly errorSpanCount: number;
+  readonly telemetrySourceIds: readonly string[];
+  readonly minMappingConfidence: number;
+  readonly firstObservedAt: Date;
+  readonly lastObservedAt: Date;
+}
+
+export interface RuntimeEnrichmentResult {
+  readonly repositoryId: string;
+  readonly analysisRunId: string;
+  readonly policyVersion: string;
+  readonly reconstructedSpanCount: number;
+  readonly rejectedSpanCount: number;
+  readonly oversizedTraceCount: number;
+  readonly reconstructedCallCount: number;
+  readonly corroboratedCount: number;
+  readonly runtimeOnlyCount: number;
+  readonly enrichments: readonly RuntimeEdgeEnrichment[];
+  readonly evidenceCount: number;
+}

@@ -19,11 +19,23 @@ export function formatGraphQueryResponse(
 
   // 1. Evidence lookup map: key = `${subjectType}:${subjectId}`
   const evidenceMap = new Map<string, EvidenceRecord>();
+  const enrichmentEvidenceIdsByEdgeId = new Map<string, string[]>();
+  const validEnrichmentSubjectIds = new Set<string>();
   if (result.evidence) {
     for (const ev of result.evidence) {
       const key = `${ev.subjectType}:${ev.subjectId}`;
       if (!evidenceMap.has(key)) {
         evidenceMap.set(key, ev);
+      }
+      if (ev.subjectType === "runtime_edge_enrichment") {
+        const matchedStaticId =
+          typeof ev.metadata?.matchedStaticEdgeId === "string"
+            ? ev.metadata.matchedStaticEdgeId
+            : null;
+        const targetEdgeId = matchedStaticId ?? ev.subjectId;
+        const list = enrichmentEvidenceIdsByEdgeId.get(targetEdgeId) ?? [];
+        list.push(ev.id);
+        enrichmentEvidenceIdsByEdgeId.set(targetEdgeId, list);
       }
     }
   }
@@ -68,7 +80,27 @@ export function formatGraphQueryResponse(
 
   // 5. Map edges to API response
   const responseEdges: GraphQueryResponseEdge[] = filteredEdges.map((e) => {
-    const ev = evidenceMap.get(`graph_edge:${e.id}`);
+    const ev =
+      evidenceMap.get(`graph_edge:${e.id}`) ??
+      evidenceMap.get(`runtime_edge_enrichment:${e.id}`);
+    const enrichmentId =
+      typeof e.metadata?.enrichmentId === "string" ? e.metadata.enrichmentId : null;
+    if (enrichmentId !== null) {
+      validEnrichmentSubjectIds.add(enrichmentId);
+    } else if (e.provenance === "runtime-observed") {
+      validEnrichmentSubjectIds.add(e.id);
+    }
+
+    const combinedEvidenceIds =
+      e.evidenceIds && e.evidenceIds.length > 0
+        ? e.evidenceIds
+        : [
+            ...(ev ? [ev.id] : []),
+            ...(enrichmentEvidenceIdsByEdgeId.get(e.id) ?? []).filter(
+              (id) => !ev || id !== ev.id,
+            ),
+          ];
+
     const edgeObj: GraphQueryResponseEdge = {
       id: e.id,
       source: e.sourceNodeId,
@@ -76,8 +108,25 @@ export function formatGraphQueryResponse(
       type: e.edgeType,
       confidence: e.confidence,
       provenance: e.provenance,
-      evidence_id: ev ? ev.id : null,
+      evidence_id: ev ? ev.id : (combinedEvidenceIds[0] ?? null),
       canonical_id: e.canonicalId ?? null,
+      static_confidence:
+        e.staticConfidence !== undefined
+          ? e.staticConfidence
+          : e.provenance === "runtime-observed"
+            ? null
+            : e.confidence,
+      effective_confidence: e.effectiveConfidence ?? e.confidence,
+      statically_verified:
+        e.staticallyVerified !== undefined
+          ? e.staticallyVerified
+          : e.provenance !== "runtime-observed",
+      runtime_corroborated: e.runtimeCorroborated ?? false,
+      runtime_evidence_count: e.runtimeEvidenceCount ?? 0,
+      last_observed_at: e.lastObservedAt ? e.lastObservedAt.toISOString() : null,
+      ...(combinedEvidenceIds.length > 0
+        ? { evidence_ids: combinedEvidenceIds }
+        : {}),
     };
     if (Object.keys(e.metadata).length > 0) {
       (edgeObj as { metadata?: Record<string, unknown> }).metadata = e.metadata;
@@ -92,7 +141,10 @@ export function formatGraphQueryResponse(
     for (const ev of result.evidence) {
       if (
         (ev.subjectType === "graph_node" && validNodeIdSet.has(ev.subjectId)) ||
-        (ev.subjectType === "graph_edge" && validEdgeIdSet.has(ev.subjectId))
+        (ev.subjectType === "graph_edge" && validEdgeIdSet.has(ev.subjectId)) ||
+        (ev.subjectType === "runtime_edge_enrichment" &&
+          (validEnrichmentSubjectIds.has(ev.subjectId) ||
+            validEdgeIdSet.has(ev.subjectId)))
       ) {
         if (minConfidence !== undefined && ev.confidence < minConfidence) {
           continue;

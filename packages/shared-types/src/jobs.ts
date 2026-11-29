@@ -448,3 +448,11 @@ export function parseChatQueryJobPayload(
     ...(typeof sessionId === "string" ? { sessionId } : {}),
   };
 }
+
+/** Phase 10 Step 69: Runtime graph confidence enrichment job contract. */
+export const TELEMETRY_ENRICH_JOB_TYPE = "telemetry.enrich" as const;
+
+export interface TelemetryEnrichJobPayload {
+  readonly repositoryId: string;
+  readonly analysisRunId?: string | undefined;
+}

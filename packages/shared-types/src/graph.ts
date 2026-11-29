@@ -107,6 +107,13 @@ export interface GraphEdge {
   readonly confidence: number;
   readonly provenance: GraphEdgeProvenance;
   readonly createdAt: Date;
+  readonly staticConfidence?: number | null | undefined;
+  readonly effectiveConfidence?: number | undefined;
+  readonly staticallyVerified?: boolean | undefined;
+  readonly runtimeCorroborated?: boolean | undefined;
+  readonly runtimeEvidenceCount?: number | undefined;
+  readonly lastObservedAt?: Date | null | undefined;
+  readonly evidenceIds?: readonly string[] | undefined;
 }
 
 export interface CreateGraphEdgeInput {
@@ -129,6 +136,7 @@ export const EvidenceSubjectTypes = [
   "impact_finding",
   "simulation_state",
   "telemetry_correlation",
+  "runtime_edge_enrichment",
 ] as const;
 
 export type EvidenceSubjectType = (typeof EvidenceSubjectTypes)[number] | (string & {});
@@ -182,6 +190,7 @@ export interface GraphTraversalOptions {
   readonly edgeTypes?: readonly GraphEdgeType[];
   readonly nodeTypes?: readonly GraphNodeType[];
   readonly includeEvidence?: boolean;
+  readonly includeRuntimeEnrichment?: boolean;
 }
 
 export interface GraphTraversalNode {
@@ -217,6 +226,7 @@ export interface GraphQueryRequest {
   readonly node_types?: readonly string[] | undefined;
   readonly min_confidence?: number | undefined;
   readonly include_evidence?: boolean | undefined;
+  readonly include_runtime_enrichment?: boolean | undefined;
 }
 
 export interface GraphQueryResponseNode {
@@ -240,6 +250,13 @@ export interface GraphQueryResponseEdge {
   readonly evidence_id?: string | null | undefined;
   readonly canonical_id?: string | null | undefined;
   readonly metadata?: Record<string, unknown> | undefined;
+  readonly static_confidence?: number | null | undefined;
+  readonly effective_confidence?: number | undefined;
+  readonly statically_verified?: boolean | undefined;
+  readonly runtime_corroborated?: boolean | undefined;
+  readonly runtime_evidence_count?: number | undefined;
+  readonly last_observed_at?: string | null | undefined;
+  readonly evidence_ids?: readonly string[] | undefined;
 }
 
 export interface GraphQueryResponseEvidence {

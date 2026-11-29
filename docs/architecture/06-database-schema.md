@@ -180,6 +180,15 @@ Append-only. Never updated in place — a re-analysis produces new Evidence rows
   - `observations_source_trace_span_idx ON (telemetry_source_id, trace_id, span_id) WHERE trace_id IS NOT NULL`
 - **RLS & Isolation**: `ENABLE ROW LEVEL SECURITY` & `FORCE ROW LEVEL SECURITY` using `fluxora_repository_in_current_tenant(repository_id)`.
 
+### RuntimeEdgeEnrichment (Migration 0031 — Step 69)
+`id (UUID PK), repository_id (UUID FK -> repositories ON DELETE CASCADE), analysis_run_id (UUID FK -> analysis_runs ON DELETE CASCADE), source_node_id (UUID), target_node_id (UUID), edge_type (TEXT default 'CALLS'), matched_static_edge_id (nullable UUID), relationship_category ('corroborated' | 'runtime_only'), provenance ('runtime-observed'), statically_verified (BOOLEAN), static_confidence (nullable DOUBLE PRECISION), effective_confidence (DOUBLE PRECISION), runtime_confidence (DOUBLE PRECISION), observation_count (INT), distinct_trace_count (INT), distinct_span_count (INT), error_span_count (INT), telemetry_source_ids (UUID[]), correlation_policy_version (TEXT), first_observed_at (TIMESTAMPTZ), last_observed_at (TIMESTAMPTZ), metadata (JSONB), created_at (TIMESTAMPTZ), updated_at (TIMESTAMPTZ)`
+- **Constraints & Indexes**:
+  - Composite FKs `(source_node_id, analysis_run_id)` & `(target_node_id, analysis_run_id)` -> `graph_nodes(id, analysis_run_id)`, `(repository_id, source_node_id)` & `(repository_id, target_node_id)` -> `graph_nodes(repository_id, id)`, and `(matched_static_edge_id, analysis_run_id)` -> `graph_edges(id, analysis_run_id)`.
+  - Partial unique indexes: `(analysis_run_id, matched_static_edge_id) WHERE matched_static_edge_id IS NOT NULL` and `(analysis_run_id, source_node_id, target_node_id, edge_type) WHERE matched_static_edge_id IS NULL`.
+  - No self-edges (`source_node_id <> target_node_id`) and category invariants (`corroborated` requires `statically_verified = true` and non-null `matched_static_edge_id`/`static_confidence`; `runtime_only` requires `statically_verified = false` and nulls).
+  - Authoritative `repository_id` derivation trigger on `INSERT` and lineage immutability trigger on `UPDATE`.
+- **RLS & Isolation**: `ENABLE ROW LEVEL SECURITY` & `FORCE ROW LEVEL SECURITY` using `fluxora_repository_in_current_tenant(repository_id)`.
+
 ## 6.4 Design rationale: typed nodes vs. per-type tables
 
 **Decision:** `Application`, `Service`, `Package`, `Module`, `API`, `Event`, `DatabaseResource` are all rows in one `GraphNode` table, distinguished by `node_type` + `metadata JSONB`, rather than seven separate tables with seven separate FK relationships into `GraphEdge`.

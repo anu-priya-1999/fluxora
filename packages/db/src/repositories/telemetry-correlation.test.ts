@@ -128,6 +128,7 @@ async function ensureRlsTestRoleForCorrelation(pool: pg.Pool): Promise<void> {
   await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.telemetry_sources TO fluxora_rls_test`);
   await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.observations TO fluxora_rls_test`);
   await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.evidence TO fluxora_rls_test`);
+  await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.jobs TO fluxora_rls_test`);
   await pool.query(`GRANT SELECT ON TABLE public.repositories, public.repository_snapshots, public.analysis_runs, public.graph_nodes TO fluxora_rls_test`);
 }
 

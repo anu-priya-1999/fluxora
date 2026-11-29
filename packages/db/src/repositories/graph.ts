@@ -34,6 +34,7 @@ import {
   resolveAnalysisRunCorrelationTx,
   resolvePreviousGraphStateTx,
 } from "./graph-diff.ts";
+import { listRuntimeEdgeEnrichmentsTx } from "./runtime-enrichment.ts";
 
 export { EvidenceIntegrityError, EvidenceWriter };
 
@@ -1117,6 +1118,7 @@ export async function traverseGraph(
     edgeTypes,
     nodeTypes,
     includeEvidence = true,
+    includeRuntimeEnrichment = true,
   } = options;
 
   if (
@@ -1216,8 +1218,31 @@ export async function traverseGraph(
       nodeTypeFilterSql = `AND next_node.node_type = ANY($${queryParams.length}::text[])`;
     }
 
+    const runtimeOnlyUnionSql = includeRuntimeEnrichment
+      ? `UNION ALL
+         SELECT
+           re.id,
+           re.source_node_id,
+           re.target_node_id,
+           re.edge_type
+         FROM public.runtime_edge_enrichments re
+         WHERE re.analysis_run_id = $2::uuid
+           AND re.relationship_category = 'runtime_only'`
+      : "";
+
     const cteSql = `
-      WITH RECURSIVE traversal AS (
+      WITH RECURSIVE
+        candidate_edges AS (
+          SELECT
+            e.id,
+            e.source_node_id,
+            e.target_node_id,
+            e.edge_type
+          FROM graph_edges e
+          WHERE e.analysis_run_id = $2::uuid
+          ${runtimeOnlyUnionSql}
+        ),
+        traversal AS (
         SELECT
           n.id AS node_id,
           0 AS depth,
@@ -1234,8 +1259,7 @@ export async function traverseGraph(
           t.path || next_node.id::text AS path,
           e.id AS edge_id
         FROM traversal t
-        JOIN graph_edges e ON e.analysis_run_id = $2::uuid
-          AND (
+        JOIN candidate_edges e ON (
             ($4 = 'outgoing' AND e.source_node_id = t.node_id)
             OR
             ($4 = 'incoming' AND e.target_node_id = t.node_id)
@@ -1303,7 +1327,109 @@ export async function traverseGraph(
       path: row.shortest_path,
     }));
 
-    const edges: GraphEdge[] = edgesRes.rows.map(mapGraphEdgeRow);
+    const staticEdges: GraphEdge[] = edgesRes.rows.map(mapGraphEdgeRow);
+    const traversedNodeIds = new Set(traversalNodes.map((tn) => tn.node.id));
+
+    const enrichments = includeRuntimeEnrichment
+      ? await listRuntimeEdgeEnrichmentsTx(client, analysisRunId)
+      : [];
+
+    const hasRuntimeOnlyEnrichments = enrichments.some(
+      (e) => e.relationshipCategory === "runtime_only",
+    );
+    let traversedEdgeIdSet: Set<string> | null = null;
+    if (includeRuntimeEnrichment && hasRuntimeOnlyEnrichments) {
+      const traversedEdgeIdsRes = await client.query<{ edge_id: string }>(
+        `
+          ${cteSql}
+          SELECT DISTINCT edge_id
+          FROM traversal
+          WHERE edge_id IS NOT NULL
+        `,
+        queryParams,
+      );
+      traversedEdgeIdSet = new Set(traversedEdgeIdsRes.rows.map((r) => r.edge_id));
+    }
+
+    const corroboratedByStaticEdgeId = new Map(
+      enrichments
+        .filter((e) => e.relationshipCategory === "corroborated" && e.matchedStaticEdgeId !== null)
+        .map((e) => [e.matchedStaticEdgeId!, e]),
+    );
+
+    const enrichedStaticEdges: GraphEdge[] = staticEdges.map((edge) => {
+      const enr = corroboratedByStaticEdgeId.get(edge.id);
+      if (enr) {
+        return {
+          ...edge,
+          confidence: enr.effectiveConfidence,
+          provenance: "runtime-observed",
+          staticConfidence: enr.staticConfidence,
+          effectiveConfidence: enr.effectiveConfidence,
+          staticallyVerified: true,
+          runtimeCorroborated: true,
+          runtimeEvidenceCount: enr.distinctSpanCount,
+          lastObservedAt: enr.lastObservedAt,
+          metadata: {
+            ...edge.metadata,
+            staticConfidence: enr.staticConfidence,
+            staticProvenance: edge.provenance,
+            runtimeConfidence: enr.runtimeConfidence,
+            relationshipCategory: "corroborated",
+            enrichmentId: enr.id,
+          },
+        };
+      }
+      return {
+        ...edge,
+        staticConfidence: edge.confidence,
+        effectiveConfidence: edge.confidence,
+        staticallyVerified: edge.provenance !== "runtime-observed",
+        runtimeCorroborated: false,
+        runtimeEvidenceCount: 0,
+        lastObservedAt: null,
+      };
+    });
+
+    const edgeTypeFilterSet =
+      edgeTypes && edgeTypes.length > 0
+        ? new Set(edgeTypes.map((t) => t.trim()))
+        : null;
+
+    const runtimeOnlyEdges: GraphEdge[] = enrichments
+      .filter(
+        (enr) =>
+          enr.relationshipCategory === "runtime_only" &&
+          traversedNodeIds.has(enr.sourceNodeId) &&
+          traversedNodeIds.has(enr.targetNodeId) &&
+          (traversedEdgeIdSet === null || traversedEdgeIdSet.has(enr.id)) &&
+          (edgeTypeFilterSet === null || edgeTypeFilterSet.has(enr.edgeType)),
+      )
+      .map((enr): GraphEdge => ({
+        id: enr.id,
+        analysisRunId: enr.analysisRunId,
+        sourceNodeId: enr.sourceNodeId,
+        targetNodeId: enr.targetNodeId,
+        edgeType: enr.edgeType as GraphEdgeType,
+        canonicalId: null,
+        metadata: {
+          ...enr.metadata,
+          relationshipCategory: "runtime_only",
+          correlationPolicyVersion: enr.correlationPolicyVersion,
+          enrichmentId: enr.id,
+        },
+        confidence: enr.effectiveConfidence,
+        provenance: "runtime-observed",
+        createdAt: enr.createdAt,
+        staticConfidence: null,
+        effectiveConfidence: enr.effectiveConfidence,
+        staticallyVerified: false,
+        runtimeCorroborated: false,
+        runtimeEvidenceCount: enr.distinctSpanCount,
+        lastObservedAt: enr.lastObservedAt,
+      }));
+
+    const edges: GraphEdge[] = [...enrichedStaticEdges, ...runtimeOnlyEdges];
 
     const maxDepthReached = traversalNodes.reduce(
       (max, tn) => Math.max(max, tn.depth),
@@ -1313,9 +1439,19 @@ export async function traverseGraph(
     let evidence: EvidenceRecord[] | undefined;
     if (includeEvidence) {
       const nodeIds = traversalNodes.map((tn) => tn.node.id);
-      const edgeIds = edges.map((e) => e.id);
+      const staticEdgeIds = staticEdges.map((e) => e.id);
+      const enrichmentIds = enrichments
+        .filter(
+          (enr) =>
+            (enr.relationshipCategory === "corroborated" &&
+              enr.matchedStaticEdgeId !== null &&
+              staticEdgeIds.includes(enr.matchedStaticEdgeId)) ||
+            (enr.relationshipCategory === "runtime_only" &&
+              runtimeOnlyEdges.some((re) => re.id === enr.id)),
+        )
+        .map((enr) => enr.id);
 
-      if (nodeIds.length === 0 && edgeIds.length === 0) {
+      if (nodeIds.length === 0 && staticEdgeIds.length === 0 && enrichmentIds.length === 0) {
         evidence = [];
       } else {
         const evRes = await client.query<EvidenceRow>(
@@ -1327,11 +1463,39 @@ export async function traverseGraph(
                (subject_type = 'graph_node' AND subject_id = ANY($2::uuid[]))
                OR
                (subject_type = 'graph_edge' AND subject_id = ANY($3::uuid[]))
+               OR
+               (subject_type = 'runtime_edge_enrichment' AND subject_id = ANY($4::uuid[]))
              )
            ORDER BY created_at ASC, id ASC`,
-          [analysisRunId, nodeIds, edgeIds],
+          [analysisRunId, nodeIds, staticEdgeIds, enrichmentIds],
         );
         evidence = evRes.rows.map(mapEvidenceRow);
+
+        const evidenceIdsByEdgeId = new Map<string, string[]>();
+        for (const ev of evidence) {
+          if (ev.subjectType === "graph_edge") {
+            const list = evidenceIdsByEdgeId.get(ev.subjectId) ?? [];
+            list.push(ev.id);
+            evidenceIdsByEdgeId.set(ev.subjectId, list);
+          } else if (ev.subjectType === "runtime_edge_enrichment") {
+            const matchedStaticId =
+              typeof ev.metadata?.matchedStaticEdgeId === "string"
+                ? ev.metadata.matchedStaticEdgeId
+                : null;
+            const targetEdgeKey = matchedStaticId ?? ev.subjectId;
+            const list = evidenceIdsByEdgeId.get(targetEdgeKey) ?? [];
+            list.push(ev.id);
+            evidenceIdsByEdgeId.set(targetEdgeKey, list);
+          }
+        }
+
+        for (let i = 0; i < edges.length; i++) {
+          const edge = edges[i]!;
+          const ids = evidenceIdsByEdgeId.get(edge.id);
+          if (ids && ids.length > 0) {
+            edges[i] = { ...edge, evidenceIds: ids };
+          }
+        }
       }
     }
 

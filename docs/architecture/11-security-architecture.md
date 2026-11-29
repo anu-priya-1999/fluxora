@@ -73,3 +73,8 @@ Mitigations:
 ## 11.11 Compliance posture (design-for, not certify-for-MVP)
 
 Architected to make future SOC 2 Type II feasible without rearchitecting: audit logging from day one, encryption at rest/in transit, least-privilege service identities, tenant isolation, and a documented data retention policy — the operational and process work (formal audits, pen testing cadence) is explicitly deferred past MVP but the technical prerequisites are not.
+
+## 11.10 Runtime Graph Enrichment Isolation (Step 69)
+- `public.runtime_edge_enrichments` enforces `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` using `fluxora_repository_in_current_tenant(repository_id)`.
+- Composite foreign keys `(source_node_id, analysis_run_id)`, `(target_node_id, analysis_run_id)`, `(repository_id, source_node_id)`, `(repository_id, target_node_id)`, and `(matched_static_edge_id, analysis_run_id)` prevent cross-tenant, cross-repository, and cross-run edge fabrication.
+- Authoritative `repository_id` derivation on `INSERT` and lineage immutability on `UPDATE` prevent spoofing; raw span attributes and payloads are never logged.

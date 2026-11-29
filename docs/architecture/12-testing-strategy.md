@@ -33,11 +33,17 @@
 Primary E2E path, run against a real (test) GitHub repo in a staging environment:
 
 ```
+- `packages/db/src/repositories/runtime-enrichment.test.ts`: Unit, PostgreSQL migration/FK, RLS (`fluxora_rls_test` `NOBYPASSRLS`), concurrency, and `EvidenceWriter` immutability tests for Step 69.
+- `apps/api/src/http/graph-query-enrichment.test.ts`: `POST /api/v1/graph/query` runtime enrichment contract tests.
+- `apps/workers/src/telemetry/enrich-handler.test.ts`: `telemetry.enrich` worker handler tests.
 Connect repo → wait for analysis.completed → assert graph node/edge counts within expected range
   → open a known PR fixture → analyze impact → assert direct/downstream impact matches hand-verified expectation
   → run "target service unavailable" simulation → assert propagation matches expected states
   → assert AI explanation is generated and its evidence_ids are a subset of the impact analysis's evidence
 ```
+- `packages/db/src/repositories/runtime-enrichment.test.ts`: Unit, PostgreSQL migration/FK, RLS (`fluxora_rls_test` `NOBYPASSRLS`), concurrency, and `EvidenceWriter` immutability tests for Step 69.
+- `apps/api/src/http/graph-query-enrichment.test.ts`: `POST /api/v1/graph/query` runtime enrichment contract tests.
+- `apps/workers/src/telemetry/enrich-handler.test.ts`: `telemetry.enrich` worker handler tests.
 
 A small, stable set (3–5) of real-world open-source TypeScript/Next.js repositories are maintained as "golden fixtures" with hand-verified expected graph shape and impact-analysis output for known PRs — this is the single highest-value testing asset for this product, since it validates the entire deterministic core against ground truth a human actually checked.
 
@@ -70,7 +76,10 @@ Treated as a distinct, continuously-run test suite — not a manual spot-check.
 
 ## 12.6 Test pyramid summary
 
-```mermaid
+```
+- `packages/db/src/repositories/runtime-enrichment.test.ts`: Unit, PostgreSQL migration/FK, RLS (`fluxora_rls_test` `NOBYPASSRLS`), concurrency, and `EvidenceWriter` immutability tests for Step 69.
+- `apps/api/src/http/graph-query-enrichment.test.ts`: `POST /api/v1/graph/query` runtime enrichment contract tests.
+- `apps/workers/src/telemetry/enrich-handler.test.ts`: `telemetry.enrich` worker handler tests.mermaid
 flowchart TB
     E2E["E2E - golden-fixture repos, few, slow, high-value"]
     AIEval["AI Evaluation - groundedness, hallucination rate, structured-output correctness"]
@@ -79,3 +88,6 @@ flowchart TB
     Unit["Unit - parsing, traversal, rules, evidence-writing (largest layer, run on every commit)"]
     Unit --> Integration --> Contract --> AIEval --> E2E
 ```
+- `packages/db/src/repositories/runtime-enrichment.test.ts`: Unit, PostgreSQL migration/FK, RLS (`fluxora_rls_test` `NOBYPASSRLS`), concurrency, and `EvidenceWriter` immutability tests for Step 69.
+- `apps/api/src/http/graph-query-enrichment.test.ts`: `POST /api/v1/graph/query` runtime enrichment contract tests.
+- `apps/workers/src/telemetry/enrich-handler.test.ts`: `telemetry.enrich` worker handler tests.

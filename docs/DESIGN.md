@@ -14001,3 +14001,27 @@ Global Step 68 builds the OTLP/HTTP JSON ingestion endpoint and deterministic `s
 ### 3. Verification Suite
 - `packages/db/src/repositories/telemetry-correlation.test.ts` & `packages/db/src/repositories/evidence-writer.test.ts`: Unit and PostgreSQL RLS integration tests covering exact, normalized, ambiguous, unmatched, cross-repository, cross-tenant, disabled-source, no-snapshot, duplicate-delivery at-least-once observations, immutable `EvidenceWriter` duplicate handling (`EvidenceIntegrityError` on conflicting content), metric semantic round-trip, and trace topology round-trip.
 - `apps/api/src/http/telemetry-ingest.test.ts`: HTTP contract tests covering standard OTLP trace/metric requests and responses, combined-signal rejection, `partialSuccess.rejectedSpans`/`rejectedDataPoints`, gzip compression, decompression-bomb/unsupported-encoding rejection, histogram rejection, duplicate delivery, auth/tenant/status errors, and DB failure handling.
+
+
+---
+
+## Global Step 69: Runtime Graph Confidence Enrichment
+
+### 1. Objective and Architectural Context
+Global Step 69 completes **Phase 10 Step 3**: using Step 68's persisted OTLP trace topology (`public.observations`) to corroborate existing static `CALLS` edges with bounded confidence enrichment and surface runtime-only service-to-service relationships distinctly without mutating static `graph_edges` or `analysis_runs`.
+
+### 2. Architecture & Decision Highlights (ADR-022)
+- **Additive Projection (`public.runtime_edge_enrichments`, Migration `0031`)**:
+  - Stores both `corroborated` static edge enrichments and `runtime_only` discovered edges with `FORCE ROW LEVEL SECURITY`, composite FKs to `graph_nodes` and `graph_edges`, partial unique indexes, and authoritative `repository_id` derivation/immutability triggers.
+- **Deterministic Span & Call Reconstruction (`packages/db/src/repositories/runtime-enrichment.ts`)**:
+  - Collapses Step 68's multiple observation rows per span (`trace.span.duration_ms`, `trace.span.error`) and duplicate deliveries by `(trace_id, span_id)`.
+  - Rejects spans missing IDs or having conflicting metadata, and accepts only valid OpenTelemetry synchronous cross-service `CALLS` pairs (`client -> server` and cross-service `server -> server`), rejecting `internal`, `unspecified`, `consumer -> server`, and `server -> client`, and explicitly deferring asynchronous `producer -> consumer` messaging rather than misrepresenting it as `CALLS`.
+  - Processes traces in bounded keyset-paginated batches (`TRACE_BATCH_SIZE = 250`, `MAX_OBSERVATIONS_PER_TRACE = 10_000`, `MAX_OBSERVATIONS_PER_BATCH = 25_000`) backed by partial index `observations_repository_trace_lookup_idx`, serialized per `analysisRunId` via `pg_advisory_xact_lock`. Oversized traces are detected (`oversizedTraceCount`) and deferred without silent truncation so incomplete traces never produce graph claims.
+- **Bounded Confidence Policy (`runtime-enrichment-v1`)**:
+  - All confidence values (including Step 68's `0.95`/`0.75` mapping scores) are deterministic, bounded heuristic scores in `[0, 1]`, not calibrated statistical probabilities.
+  - Uses independent distinct trace count $T$ ($s(T) = T / (T + 2)$) and minimum Step 68 endpoint mapping score ($q_{\min} \ge 0.70$).
+  - $C_{\text{runtime}} = \min(0.90, q_{\min} \cdot s(T))$; $C_{\text{effective}} = \max(C_{\text{static}}, \min(0.99, 1 - (1 - C_{\text{static}})(1 - C_{\text{runtime}})))$ (preserving $1.0$ if already $1.0$).
+- **Immutable Evidence, Isolation & Atomic Job Delivery**:
+  - `EvidenceWriter.createRuntimeEdgeEnrichmentEvidence` keys deterministic UUIDs by `(analysisRunId, enrichmentId, policyVersion, traceSetHash)`.
+  - `traverseGraph` and `POST /api/v1/graph/query` expose `static_confidence`, `effective_confidence`, `statically_verified`, `runtime_corroborated`, `runtime_evidence_count`, `last_observed_at`, and `evidence_ids` (with `include_runtime_enrichment: false` opt-out); `analyzePullRequestImpact` explicitly passes `includeRuntimeEnrichment: false`, and simulation reads static `graph_edges` via `getGraphStateForAnalysisRunTx`.
+  - Trace ingestion (`ingestTelemetryObservations`) atomically enqueues `telemetry.enrich` worker jobs (`apps/workers/src/telemetry/enrich-handler.ts`) in the same PostgreSQL transaction via `enqueueJobTx` (when `analysisRunId` exists and `enqueueEnrichment !== false`): enqueue failure rolls back the entire ingestion transaction, and transaction commit guarantees durable job delivery.

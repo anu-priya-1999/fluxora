@@ -1113,6 +1113,7 @@ export async function analyzePullRequestImpact(
         maxDepth: probeDepth,
         direction,
         includeEvidence,
+        includeRuntimeEnrichment: false,
         ...(edgeTypes !== undefined ? { edgeTypes } : {}),
         ...(nodeTypes !== undefined ? { nodeTypes } : {}),
       });

@@ -3,6 +3,7 @@ import { createGunzip } from "node:zlib";
 import type pg from "pg";
 
 import {
+  enqueueJob,
   getPool,
   getUserById,
   ingestTelemetryObservations,
@@ -15,6 +16,7 @@ import {
 import { markSpanError, markSpanSuccess, tracer } from "@fluxora/observability";
 import {
   isCanonicalGithubId,
+  TELEMETRY_ENRICH_JOB_TYPE,
   TELEMETRY_INGEST_MAX_BODY_BYTES,
   type OtlpExportMetricsServiceResponse,
   type OtlpExportTraceServiceResponse,
@@ -41,6 +43,7 @@ export interface TelemetryIngestHandlerDependencies {
   provisionGithubUser?: typeof provisionGithubUser;
   getUserById?: typeof getUserById;
   ingestTelemetryObservations?: typeof ingestTelemetryObservations;
+  enqueueJob?: typeof enqueueJob;
   pool?: pg.Pool;
 }
 
@@ -254,11 +257,35 @@ export async function handleTelemetryIngest(
       }
 
       try {
-        await ingest(pool, {
+        const ingestResult = await ingest(pool, {
           organizationId: user.organizationId,
           telemetrySourceId: telemetrySourceId.trim(),
           observations: parsed.observations,
+          enqueueEnrichment: !deps?.enqueueJob,
         });
+
+        if (
+          deps?.enqueueJob &&
+          parsed.signalType === "trace" &&
+          ingestResult &&
+          ingestResult.analysisRunId !== null &&
+          ingestResult.observations.length > 0 &&
+          !ingestResult.enrichmentJob
+        ) {
+          const latestObs = ingestResult.observations[ingestResult.observations.length - 1]!;
+          await deps.enqueueJob(
+            {
+              organizationId: user.organizationId,
+              type: TELEMETRY_ENRICH_JOB_TYPE,
+              payload: {
+                repositoryId: ingestResult.repositoryId,
+                analysisRunId: ingestResult.analysisRunId,
+              },
+              idempotencyKey: `telemetry.enrich:${ingestResult.repositoryId}:${ingestResult.analysisRunId}:${latestObs.id}`,
+            },
+            pool,
+          );
+        }
 
         const errorMessage =
           parsed.errors.length > 0

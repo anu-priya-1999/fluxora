@@ -4,25 +4,28 @@
  * for Phase 10 Step 68 (OpenTelemetry Ingestion & GraphNode Correlation).
  */
 
-import type {
-  CreateEvidenceInput,
-  GraphNode,
-  GraphNodeType,
-  NormalizedTelemetryObservation,
-  Observation,
-  TelemetryAggregationTemporality,
-  TelemetryCorrelationMatchType,
-  TelemetryCorrelationResult,
-  TelemetryMetricKind,
-  TelemetrySignalType,
-  TelemetrySourceStatus,
-  TelemetrySpanKind,
-  TelemetrySpanStatusCode,
+import {
+  TELEMETRY_ENRICH_JOB_TYPE,
+  type CreateEvidenceInput,
+  type GraphNode,
+  type GraphNodeType,
+  type Job,
+  type NormalizedTelemetryObservation,
+  type Observation,
+  type TelemetryAggregationTemporality,
+  type TelemetryCorrelationMatchType,
+  type TelemetryCorrelationResult,
+  type TelemetryMetricKind,
+  type TelemetrySignalType,
+  type TelemetrySourceStatus,
+  type TelemetrySpanKind,
+  type TelemetrySpanStatusCode,
 } from "@fluxora/shared-types";
 import type pg from "pg";
 
 import { withTenant } from "../tenant.ts";
 import { EvidenceWriter } from "./evidence-writer.ts";
+import { enqueueJobTx } from "./job.ts";
 import {
   TelemetrySourceNotFoundError,
   TelemetryValidationError,
@@ -48,6 +51,7 @@ export interface IngestTelemetryObservationsInput {
   readonly organizationId: string;
   readonly telemetrySourceId: string;
   readonly observations: readonly NormalizedTelemetryObservation[];
+  readonly enqueueEnrichment?: boolean | undefined;
 }
 
 export interface ServiceCorrelationSummary {
@@ -61,6 +65,7 @@ export interface IngestTelemetryObservationsResult {
   readonly analysisRunId: string | null;
   readonly observations: readonly Observation[];
   readonly correlations: readonly ServiceCorrelationSummary[];
+  readonly enrichmentJob?: Job | null | undefined;
 }
 
 interface TelemetrySourceLookupRow {
@@ -656,12 +661,32 @@ export async function ingestTelemetryObservations(
       correlations.push({ correlation, observationCount });
     }
 
+    let enrichmentJob: Job | null = null;
+    if (
+      input.enqueueEnrichment !== false &&
+      analysisRunId !== null &&
+      observations.length > 0 &&
+      observations.some((obs) => obs.signalType === "trace")
+    ) {
+      const latestObs = observations[observations.length - 1]!;
+      enrichmentJob = await enqueueJobTx(client, {
+        organizationId: input.organizationId,
+        type: TELEMETRY_ENRICH_JOB_TYPE,
+        payload: {
+          repositoryId: source.repository_id,
+          analysisRunId,
+        },
+        idempotencyKey: `telemetry.enrich:${source.repository_id}:${analysisRunId}:${latestObs.id}`,
+      });
+    }
+
     return {
       telemetrySourceId: source.id,
       repositoryId: source.repository_id,
       analysisRunId,
       observations,
       correlations,
+      enrichmentJob,
     };
   });
 }

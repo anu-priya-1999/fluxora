@@ -176,71 +176,80 @@ export async function withWorkerClient<T>(
   return result;
 }
 
-export async function enqueueJob(
+export async function enqueueJobTx(
+  client: pg.PoolClient,
   input: EnqueueJobInput,
-  pool: pg.Pool = getPool(),
 ): Promise<Job> {
   validateEnqueueInput(input);
 
   const configuredLimit =
     input.configuredMaxAttempts ?? input.maxAttempts ?? 3;
 
-  return withTenant(pool, input.organizationId, async (client) => {
-    const result = await client.query<JobRow>(
-      `
-        INSERT INTO jobs (
-          organization_id,
-          type,
-          payload,
-          idempotency_key,
-          max_attempts,
-          configured_max_attempts,
-          available_at
-        )
-        VALUES ($1, $2, $3, $4, $5, $5, COALESCE($6, now()))
-        ON CONFLICT (
-          organization_id,
-          idempotency_key
-        )
-        DO UPDATE SET id = jobs.id
-        RETURNING
-          id,
-          organization_id,
-          type,
-          payload,
-          status,
-          idempotency_key,
-          attempt_count,
-          max_attempts,
-          configured_max_attempts,
-          available_at,
-          locked_at,
-          locked_by,
-          lease_expires_at,
-          last_error,
-          created_at,
-          started_at,
-          completed_at,
-          failed_at
-      `,
-      [
-        input.organizationId,
-        input.type.trim(),
-        input.payload ?? {},
-        input.idempotencyKey.trim(),
-        configuredLimit,
-        input.availableAt ?? null,
-      ],
-    );
+  const result = await client.query<JobRow>(
+    `
+      INSERT INTO jobs (
+        organization_id,
+        type,
+        payload,
+        idempotency_key,
+        max_attempts,
+        configured_max_attempts,
+        available_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $5, COALESCE($6, now()))
+      ON CONFLICT (
+        organization_id,
+        idempotency_key
+      )
+      DO UPDATE SET id = jobs.id
+      RETURNING
+        id,
+        organization_id,
+        type,
+        payload,
+        status,
+        idempotency_key,
+        attempt_count,
+        max_attempts,
+        configured_max_attempts,
+        available_at,
+        locked_at,
+        locked_by,
+        lease_expires_at,
+        last_error,
+        created_at,
+        started_at,
+        completed_at,
+        failed_at
+    `,
+    [
+      input.organizationId,
+      input.type.trim(),
+      input.payload ?? {},
+      input.idempotencyKey.trim(),
+      configuredLimit,
+      input.availableAt ?? null,
+    ],
+  );
 
-    const row = result.rows[0];
+  const row = result.rows[0];
 
-    if (row === undefined) {
-      throw new Error("Failed to get job: PostgreSQL returned no row");
-    }
+  if (row === undefined) {
+    throw new Error("Failed to get job: PostgreSQL returned no row");
+  }
 
-    return mapJob(row);
-  });
+  return mapJob(row);
+}
+
+export async function enqueueJob(
+  input: EnqueueJobInput,
+  pool: pg.Pool = getPool(),
+): Promise<Job> {
+  validateEnqueueInput(input);
+
+  return withTenant(pool, input.organizationId, async (client) =>
+    enqueueJobTx(client, input),
+  );
 }
 
 export async function getJobById(

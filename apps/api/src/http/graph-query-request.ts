@@ -48,6 +48,7 @@ export interface ParsedGraphQueryInput {
   readonly nodeTypes?: readonly GraphNodeType[] | undefined;
   readonly minConfidence?: number | undefined;
   readonly includeEvidence: boolean;
+  readonly includeRuntimeEnrichment: boolean;
 }
 
 export function mapDirectionToInternal(direction: GraphQueryDirection): TraversalDirection {
@@ -232,6 +233,20 @@ export function parseGraphQueryBody(body: unknown): ParsedGraphQueryInput {
     includeEvidence = rawIncludeEvidence;
   }
 
+  // Validate include_runtime_enrichment
+  const rawIncludeRuntimeEnrichment = body["include_runtime_enrichment"];
+  let includeRuntimeEnrichment = true;
+  if (rawIncludeRuntimeEnrichment !== undefined) {
+    if (typeof rawIncludeRuntimeEnrichment !== "boolean") {
+      throw new GraphQueryValidationError(
+        "include_runtime_enrichment must be a boolean.",
+        "invalid_request",
+        400,
+      );
+    }
+    includeRuntimeEnrichment = rawIncludeRuntimeEnrichment;
+  }
+
   return {
     analysisRunId: analysisRunId.trim(),
     startNodeId: startNodeId.trim(),
@@ -242,6 +257,7 @@ export function parseGraphQueryBody(body: unknown): ParsedGraphQueryInput {
     nodeTypes,
     minConfidence,
     includeEvidence,
+    includeRuntimeEnrichment,
   };
 }
 
@@ -256,6 +272,7 @@ export function toGraphTraversalOptions(
     maxDepth: input.maxDepth,
     direction: input.internalDirection,
     includeEvidence: input.includeEvidence,
+    includeRuntimeEnrichment: input.includeRuntimeEnrichment,
   };
 
   if (input.edgeTypes !== undefined) {

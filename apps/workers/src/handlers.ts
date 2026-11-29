@@ -5,6 +5,7 @@ import {
   PULL_REQUEST_WEBHOOK_JOB_TYPE,
   REPOSITORY_INGEST_JOB_TYPE,
   SIMULATION_NARRATION_JOB_TYPE,
+  TELEMETRY_ENRICH_JOB_TYPE,
 } from "@fluxora/shared-types";
 
 import { testEchoHandler } from "./handlers/test-echo.ts";
@@ -28,6 +29,10 @@ import {
   createChatQueryHandler,
   createProductionChatQueryDependencies,
 } from "./ai/chat/job-handler.ts";
+import {
+  createProductionTelemetryEnrichDependencies,
+  createTelemetryEnrichHandler,
+} from "./telemetry/enrich-handler.ts";
 
 export type JobHandler = (job: Job) => Promise<void>;
 
@@ -49,12 +54,16 @@ export const simulationNarrationJobHandler: JobHandler =
 export const chatQueryJobHandler: JobHandler =
   createChatQueryHandler(createProductionChatQueryDependencies());
 
+export const telemetryEnrichJobHandler: JobHandler =
+  createTelemetryEnrichHandler(createProductionTelemetryEnrichDependencies());
+
 export function createDefaultJobHandlers(options?: {
   ingestHandler?: JobHandler;
   pullRequestWebhookHandler?: JobHandler;
   pullRequestImpactAnalysisHandler?: JobHandler;
   simulationNarrationHandler?: JobHandler;
   chatQueryHandler?: JobHandler;
+  telemetryEnrichHandler?: JobHandler;
 }): JobHandlerRegistry {
   return {
     "test.echo": testEchoHandler,
@@ -77,5 +86,8 @@ export function createDefaultJobHandlers(options?: {
     [CHAT_QUERY_JOB_TYPE]:
       options?.chatQueryHandler ??
       createChatQueryHandler(createProductionChatQueryDependencies()),
+    [TELEMETRY_ENRICH_JOB_TYPE]:
+      options?.telemetryEnrichHandler ??
+      createTelemetryEnrichHandler(createProductionTelemetryEnrichDependencies()),
   };
 }

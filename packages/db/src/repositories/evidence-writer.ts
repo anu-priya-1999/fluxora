@@ -6,6 +6,7 @@ import type {
   EvidenceRecord,
   EvidenceSubjectType,
   ImpactFinding,
+  RuntimeEdgeRelationshipCategory,
   SimulationResultState,
   SourceLocation,
   TelemetryCorrelationMatchType,
@@ -407,6 +408,91 @@ export class EvidenceWriter {
       symbolId: params.canonicalId ?? params.serviceName,
       relationshipDescription: description,
       confidence: params.confidence,
+      metadata,
+    });
+  }
+
+  /**
+   * Constructs immutable Evidence for a runtime graph enrichment conclusion (Phase 10 Step 69).
+   * Identity is deterministically derived from (analysisRunId, enrichmentId, policyVersion,
+   * traceSetHash) so repeated runs on identical traces are idempotent via ON CONFLICT DO NOTHING,
+   * while new trace observations append a new immutable Evidence row without mutating history.
+   */
+  static createRuntimeEdgeEnrichmentEvidence(params: {
+    organizationId: string;
+    analysisRunId: string;
+    enrichmentId: string;
+    repositoryId: string;
+    sourceNodeId: string;
+    targetNodeId: string;
+    edgeType: string;
+    relationshipCategory: RuntimeEdgeRelationshipCategory;
+    matchedStaticEdgeId: string | null;
+    staticallyVerified: boolean;
+    staticConfidence: number | null;
+    runtimeConfidence: number;
+    effectiveConfidence: number;
+    policyVersion: string;
+    telemetrySourceIds: readonly string[];
+    distinctTraceIds: readonly string[];
+    distinctSpanIds: readonly string[];
+    windowStart: Date;
+    windowEnd: Date;
+    id?: string | undefined;
+  }): CreateEvidenceInput {
+    const sortedTraceIds = [...new Set(params.distinctTraceIds)].sort();
+    const sortedSpanIds = [...new Set(params.distinctSpanIds)].sort();
+    const sortedSourceIds = [...new Set(params.telemetrySourceIds)].sort();
+
+    const traceSetHash = createHash("sha256")
+      .update(sortedTraceIds.join(","))
+      .digest("hex")
+      .slice(0, 32);
+
+    const deterministicId =
+      params.id ??
+      EvidenceWriter.generateDeterministicUuid(
+        `runtime_edge_enrichment:${params.analysisRunId}:${params.enrichmentId}:${params.policyVersion}:${traceSetHash}`,
+      );
+
+    const description =
+      params.relationshipCategory === "corroborated"
+        ? `Runtime telemetry (${sortedTraceIds.length} distinct trace(s), ${sortedSpanIds.length} span(s)) corroborated static ${params.edgeType} edge ${params.matchedStaticEdgeId} (${params.sourceNodeId} -> ${params.targetNodeId}); static confidence ${params.staticConfidence}, effective confidence ${params.effectiveConfidence}.`
+        : `Runtime telemetry (${sortedTraceIds.length} distinct trace(s), ${sortedSpanIds.length} span(s)) observed unverified ${params.edgeType} call (${params.sourceNodeId} -> ${params.targetNodeId}) with no matching static edge; effective confidence ${params.effectiveConfidence}.`;
+
+    const metadata: Record<string, unknown> = {
+      provenance: "runtime-observed",
+      staticallyVerified: params.staticallyVerified,
+      relationshipCategory: params.relationshipCategory,
+      policyVersion: params.policyVersion,
+      repositoryId: params.repositoryId,
+      sourceNodeId: params.sourceNodeId,
+      targetNodeId: params.targetNodeId,
+      edgeType: params.edgeType,
+      matchedStaticEdgeId: params.matchedStaticEdgeId,
+      staticConfidence: params.staticConfidence,
+      runtimeConfidence: params.runtimeConfidence,
+      effectiveConfidence: params.effectiveConfidence,
+      telemetrySourceIds: sortedSourceIds,
+      traceCount: sortedTraceIds.length,
+      spanCount: sortedSpanIds.length,
+      sampleTraceIds: sortedTraceIds.slice(0, 20),
+      sampleSpanIds: sortedSpanIds.slice(0, 20),
+      traceSetHash,
+      windowStart: params.windowStart.toISOString(),
+      windowEnd: params.windowEnd.toISOString(),
+    };
+
+    return EvidenceWriter.createEvidenceInput({
+      id: deterministicId,
+      organizationId: params.organizationId,
+      analysisRunId: params.analysisRunId,
+      subjectType: "runtime_edge_enrichment",
+      subjectId: params.enrichmentId,
+      filePath: "runtime://otel/enrichment",
+      symbolId: `${params.sourceNodeId}->${params.targetNodeId}`,
+      relationshipDescription: description,
+      confidence: params.effectiveConfidence,
       metadata,
     });
   }

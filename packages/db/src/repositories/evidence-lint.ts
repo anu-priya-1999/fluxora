@@ -25,6 +25,7 @@ export const DEFAULT_CONCLUSION_WRITE_TARGETS = [
   "packages/db/src/repositories/graph.ts",
   "packages/db/src/repositories/impact-analysis.ts",
   "packages/db/src/repositories/simulation-engine.ts",
+  "packages/db/src/repositories/runtime-enrichment.ts",
   "apps/workers/src/builder/graph-builder.ts",
   "apps/workers/src/pull-request/impact-handler.ts",
 ];
@@ -163,6 +164,8 @@ function checkFunctionForEvidenceCompliance(
 
   const writesGraphEdges =
     funcText.includes("INSERT INTO graph_edges") ||
+    funcText.includes("INSERT INTO public.runtime_edge_enrichments") ||
+    funcText.includes("INSERT INTO runtime_edge_enrichments") ||
     funcText.includes("createGraphEdge") ||
     funcText.includes("batchCreateGraphEdges") ||
     funcText.includes("edgeMap.set");
@@ -198,6 +201,7 @@ function checkFunctionForEvidenceCompliance(
     funcText.includes("createImpactFindingEvidence") ||
     funcText.includes("createSimulationStateEvidence") ||
     funcText.includes("createTelemetryCorrelationEvidence") ||
+    funcText.includes("createRuntimeEdgeEnrichmentEvidence") ||
     funcText.includes("createEvidenceInput") ||
     funcText.includes("persistGraphBuild") ||
     funcText.includes("buildAndPersistGraph") ||
