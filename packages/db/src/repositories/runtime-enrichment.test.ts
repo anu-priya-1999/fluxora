@@ -72,6 +72,9 @@ async function ensureRlsTestRole(pool: ReturnType<typeof getPool>): Promise<void
   await pool.query(
     `GRANT EXECUTE ON FUNCTION fluxora_analysis_run_in_current_tenant(uuid) TO fluxora_rls_test;`,
   );
+  await pool.query(
+    `GRANT EXECUTE ON FUNCTION public.fluxora_pull_request_in_current_tenant(uuid) TO fluxora_rls_test;`,
+  );
   await pool.query(`GRANT SELECT ON TABLE organizations TO fluxora_rls_test;`);
   await pool.query(`
     GRANT SELECT, INSERT, UPDATE, DELETE
