@@ -2,6 +2,7 @@ import type { GraphEdge } from "./graph.ts";
 import type {
   ExtractedSimulationEdgeMetadata,
   MetadataPresence,
+  RuntimeNodeTelemetrySummary,
   ScenarioFailureType,
   SimulationResultState,
   SimulationRule,
@@ -138,6 +139,7 @@ export function createSimulationRuleInputFromEdge(
     readonly sourceNodeName?: string;
     readonly targetNodeName?: string;
     readonly isWriteFailure?: boolean;
+    readonly targetRuntimeTelemetry?: RuntimeNodeTelemetrySummary | undefined;
   },
 ): SimulationRuleInput {
   const extracted = extractSimulationEdgeMetadata(edge.metadata);
@@ -153,6 +155,7 @@ export function createSimulationRuleInputFromEdge(
     sourceNodeName: options?.sourceNodeName,
     targetNodeName: options?.targetNodeName,
     metadata: edge.metadata,
+    targetRuntimeTelemetry: options?.targetRuntimeTelemetry,
   };
 }
 
@@ -549,6 +552,81 @@ function noMatchDecision(
   };
 }
 
+export const DEFAULT_RUNTIME_LATENCY_THRESHOLD_MS = 500;
+export const DEFAULT_RUNTIME_ERROR_RATE_THRESHOLD = 0.05;
+
+/**
+ * Appends descriptive runtime-observation assumptions to a matched simulation
+ * rule decision when `input.targetRuntimeTelemetry` contains accepted latency
+ * or error-rate metrics. Preserves the static rule decision (`resultingState`,
+ * `ruleId`, `affectedNode`, `capped`, and `confidence`) unchanged.
+ * Returns the original decision untouched if no accepted runtime metrics are present.
+ */
+export function appendRuntimeTelemetryAssumptions(
+  decision: SimulationRuleDecision,
+  input: SimulationRuleInput,
+  thresholds?: {
+    readonly latencyThresholdMs?: number | undefined;
+    readonly errorRateThreshold?: number | undefined;
+  },
+): SimulationRuleDecision {
+  const rt = input.targetRuntimeTelemetry;
+  if (!decision.matched || !rt) {
+    return decision;
+  }
+
+  const latencyAccepted =
+    rt.latency?.status === "accepted" && rt.latency.value !== null
+      ? rt.latency
+      : undefined;
+  const errorAccepted =
+    rt.errorRate?.status === "accepted" && rt.errorRate.value !== null
+      ? rt.errorRate
+      : undefined;
+
+  if (!latencyAccepted && !errorAccepted) {
+    return decision;
+  }
+
+  const latencyThreshold =
+    thresholds?.latencyThresholdMs ?? DEFAULT_RUNTIME_LATENCY_THRESHOLD_MS;
+  const errorThreshold =
+    thresholds?.errorRateThreshold ?? DEFAULT_RUNTIME_ERROR_RATE_THRESHOLD;
+  const targetLabel = input.targetNodeName ?? rt.nodeId;
+
+  const extraAssumptions: string[] = [];
+
+  if (latencyAccepted && latencyAccepted.value !== null) {
+    if (latencyAccepted.value >= latencyThreshold) {
+      extraAssumptions.push(
+        `Runtime telemetry for ${targetLabel} observed elevated p95 latency (${latencyAccepted.value} ms across ${latencyAccepted.sampleCount} samples)`,
+      );
+    } else {
+      extraAssumptions.push(
+        `Runtime telemetry for ${targetLabel} observed nominal p95 latency (${latencyAccepted.value} ms across ${latencyAccepted.sampleCount} samples); static conservative propagation retained`,
+      );
+    }
+  }
+
+  if (errorAccepted && errorAccepted.value !== null) {
+    const pct = (errorAccepted.value * 100).toFixed(2);
+    if (errorAccepted.value >= errorThreshold) {
+      extraAssumptions.push(
+        `Runtime telemetry for ${targetLabel} observed elevated error rate (${pct}% across ${errorAccepted.sampleCount} samples)`,
+      );
+    } else {
+      extraAssumptions.push(
+        `Runtime telemetry for ${targetLabel} observed nominal error rate (${pct}% across ${errorAccepted.sampleCount} samples); static conservative propagation retained`,
+      );
+    }
+  }
+
+  return {
+    ...decision,
+    assumptions: [...decision.assumptions, ...extraAssumptions],
+  };
+}
+
 /**
  * Evaluates an edge relationship against the simulation rule table.
  * Returns the first deterministic matching decision, or a non-matching decision
@@ -557,11 +635,15 @@ function noMatchDecision(
 export function evaluateSimulationRule(
   input: SimulationRuleInput,
   table: SimulationRuleTable = DEFAULT_SIMULATION_RULE_TABLE,
+  thresholds?: {
+    readonly latencyThresholdMs?: number | undefined;
+    readonly errorRateThreshold?: number | undefined;
+  },
 ): SimulationRuleDecision {
   for (const rule of table.rules) {
     const decision = rule.evaluate(input);
     if (decision.matched) {
-      return decision;
+      return appendRuntimeTelemetryAssumptions(decision, input, thresholds);
     }
   }
 
@@ -575,13 +657,17 @@ export function evaluateSimulationRule(
 export function evaluateAllSimulationRules(
   input: SimulationRuleInput,
   table: SimulationRuleTable = DEFAULT_SIMULATION_RULE_TABLE,
+  thresholds?: {
+    readonly latencyThresholdMs?: number | undefined;
+    readonly errorRateThreshold?: number | undefined;
+  },
 ): readonly SimulationRuleDecision[] {
   const matches: SimulationRuleDecision[] = [];
 
   for (const rule of table.rules) {
     const decision = rule.evaluate(input);
     if (decision.matched) {
-      matches.push(decision);
+      matches.push(appendRuntimeTelemetryAssumptions(decision, input, thresholds));
     }
   }
 

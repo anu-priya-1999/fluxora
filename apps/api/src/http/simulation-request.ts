@@ -1,4 +1,7 @@
-import type { ScenarioFailureType } from "@fluxora/shared-types";
+import type {
+  RuntimeTelemetrySimulationOptions,
+  ScenarioFailureType,
+} from "@fluxora/shared-types";
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -229,6 +232,26 @@ export function parseCreateScenarioBody(body: unknown): ParsedCreateScenarioInpu
 
 export interface ParsedRunScenarioInput {
   readonly analysisRunId?: string | undefined;
+  readonly runtimeTelemetry?: RuntimeTelemetrySimulationOptions | undefined;
+}
+
+const MAX_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+function parseOptionalBoundedInt(
+  value: unknown,
+  field: string,
+  min: number,
+  max: number,
+): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new SimulationRequestValidationError(
+      `${field} must be an integer between ${min} and ${max}.`,
+      "invalid_request",
+      400,
+    );
+  }
+  return value;
 }
 
 export function parseRunScenarioBody(body: unknown): ParsedRunScenarioInput {
@@ -264,10 +287,105 @@ export function parseRunScenarioBody(body: unknown): ParsedRunScenarioInput {
       );
     }
     analysisRunId = rawAnalysisRunId.trim();
-    return { analysisRunId };
   }
 
-  return {};
+  const rawUseRt = body["use_runtime_telemetry"] ?? body["useRuntimeTelemetry"];
+  if (rawUseRt !== undefined && typeof rawUseRt !== "boolean") {
+    throw new SimulationRequestValidationError(
+      "use_runtime_telemetry must be a boolean.",
+      "invalid_request",
+      400,
+    );
+  }
+
+  const rawRtObj = body["runtime_telemetry"] ?? body["runtimeTelemetry"];
+  if (rawRtObj !== undefined && rawRtObj !== null && !isRecord(rawRtObj)) {
+    throw new SimulationRequestValidationError(
+      "runtime_telemetry must be a JSON object.",
+      "invalid_request",
+      400,
+    );
+  }
+
+  let runtimeTelemetry: RuntimeTelemetrySimulationOptions | undefined;
+  if (rawUseRt !== undefined || isRecord(rawRtObj)) {
+    const rt = isRecord(rawRtObj) ? rawRtObj : {};
+    if (rt["enabled"] !== undefined && typeof rt["enabled"] !== "boolean") {
+      throw new SimulationRequestValidationError(
+        "runtime_telemetry.enabled must be a boolean.",
+        "invalid_request",
+        400,
+      );
+    }
+    const enabled = (rt["enabled"] as boolean | undefined) ?? rawUseRt ?? false;
+    const windowMs = parseOptionalBoundedInt(
+      rt["window_ms"] ?? rt["windowMs"],
+      "runtime_telemetry.window_ms",
+      1,
+      MAX_WINDOW_MS,
+    );
+    const maxStalenessMs = parseOptionalBoundedInt(
+      rt["max_staleness_ms"] ?? rt["maxStalenessMs"],
+      "runtime_telemetry.max_staleness_ms",
+      1,
+      windowMs ?? MAX_WINDOW_MS,
+    );
+    const minSampleCount = parseOptionalBoundedInt(
+      rt["min_sample_count"] ?? rt["minSampleCount"],
+      "runtime_telemetry.min_sample_count",
+      1,
+      10_000,
+    );
+
+    const rawLatencyThresh = rt["latency_threshold_ms"] ?? rt["latencyThresholdMs"];
+    if (
+      rawLatencyThresh !== undefined &&
+      rawLatencyThresh !== null &&
+      (typeof rawLatencyThresh !== "number" ||
+        !Number.isFinite(rawLatencyThresh) ||
+        rawLatencyThresh < 0)
+    ) {
+      throw new SimulationRequestValidationError(
+        "runtime_telemetry.latency_threshold_ms must be a non-negative finite number.",
+        "invalid_request",
+        400,
+      );
+    }
+
+    const rawErrThresh = rt["error_rate_threshold"] ?? rt["errorRateThreshold"];
+    if (
+      rawErrThresh !== undefined &&
+      rawErrThresh !== null &&
+      (typeof rawErrThresh !== "number" ||
+        !Number.isFinite(rawErrThresh) ||
+        rawErrThresh < 0 ||
+        rawErrThresh > 1)
+    ) {
+      throw new SimulationRequestValidationError(
+        "runtime_telemetry.error_rate_threshold must be a finite number between 0 and 1.",
+        "invalid_request",
+        400,
+      );
+    }
+
+    runtimeTelemetry = {
+      enabled,
+      ...(windowMs !== undefined ? { windowMs } : {}),
+      ...(maxStalenessMs !== undefined ? { maxStalenessMs } : {}),
+      ...(minSampleCount !== undefined ? { minSampleCount } : {}),
+      ...(typeof rawLatencyThresh === "number"
+        ? { latencyThresholdMs: rawLatencyThresh }
+        : {}),
+      ...(typeof rawErrThresh === "number"
+        ? { errorRateThreshold: rawErrThresh }
+        : {}),
+    };
+  }
+
+  return {
+    ...(analysisRunId !== undefined ? { analysisRunId } : {}),
+    ...(runtimeTelemetry !== undefined ? { runtimeTelemetry } : {}),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

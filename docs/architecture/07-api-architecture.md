@@ -261,6 +261,10 @@ Standard OpenTelemetry exporters can target this non-default route directly by s
 
 `POST /api/v1/graph/query` includes runtime edge enrichment by default (opt-out via `"include_runtime_enrichment": false`). Each returned edge exposes `static_confidence`, `effective_confidence`, `statically_verified`, `runtime_corroborated`, `runtime_evidence_count`, `last_observed_at`, and `evidence_ids`, clearly distinguishing static-only, runtime-corroborated static, and runtime-only (`statically_verified: false`, `static_confidence: null`) relationships. Trace ingestion atomically enqueues `telemetry.enrich` worker jobs via `enqueueJobTx` inside the telemetry persistence transaction (so enqueue failure rolls back the ingestion transaction, and committed trace ingestions are guaranteed a durable enrichment job when a completed/partial `AnalysisRun` exists).
 
+### Opt-in runtime telemetry evidence enrichment for simulations (Step 70)
+
+`POST /api/v1/scenarios/:id/run` defaults to static-only simulation (`use_runtime_telemetry: false`) and accepts optional `use_runtime_telemetry` (`boolean`) and `runtime_telemetry` (`{ enabled, window_ms, max_staleness_ms, min_sample_count, latency_threshold_ms, error_rate_threshold }`) options for validated runtime telemetry evidence enrichment. Static rules remain responsible for all propagation outcomes and simulation confidence (runtime observations do not override static rules). When enabled, `SimulationResponse` includes `runtime_telemetry` summarizing `policy_version` (`runtime-simulation-v1`), `used_runtime_telemetry`, the evaluation window, and per-node accepted/rejected metric provenance.
+
 ## 7.3 Cross-cutting API conventions
 
 - **Auth:** Bearer JWT (session token from auth provider) on every request; `organization_id` derived from token, never trusted from client payload.

@@ -14025,3 +14025,23 @@ Global Step 69 completes **Phase 10 Step 3**: using Step 68's persisted OTLP tra
   - `EvidenceWriter.createRuntimeEdgeEnrichmentEvidence` keys deterministic UUIDs by `(analysisRunId, enrichmentId, policyVersion, traceSetHash)`.
   - `traverseGraph` and `POST /api/v1/graph/query` expose `static_confidence`, `effective_confidence`, `statically_verified`, `runtime_corroborated`, `runtime_evidence_count`, `last_observed_at`, and `evidence_ids` (with `include_runtime_enrichment: false` opt-out); `analyzePullRequestImpact` explicitly passes `includeRuntimeEnrichment: false`, and simulation reads static `graph_edges` via `getGraphStateForAnalysisRunTx`.
   - Trace ingestion (`ingestTelemetryObservations`) atomically enqueues `telemetry.enrich` worker jobs (`apps/workers/src/telemetry/enrich-handler.ts`) in the same PostgreSQL transaction via `enqueueJobTx` (when `analysisRunId` exists and `enqueueEnrichment !== false`): enqueue failure rolls back the entire ingestion transaction, and transaction commit guarantees durable job delivery.
+
+
+---
+
+## Global Step 70: Runtime Telemetry Evidence Enrichment for Deterministic Simulation
+
+### 1. Objective and Architectural Context
+Global Step 70 implements **opt-in, validated runtime telemetry evidence enrichment** for the deterministic Simulation Engine: feeding validated runtime latency (`ms`) and error-rate (`ratio`) observations from `public.observations` into causal assumptions and `simulation_state` evidence without mutating static `graph_edges`, changing simulation confidence, overriding static rule outcomes, introducing LLM-based calculations, or silently accepting stale/ambiguous telemetry. Static rules remain responsible for all propagation decisions; actual runtime-driven rule overrides remain future work requiring explicit, deterministic signal-to-rule mappings, dedicated tests, and a separate decision record.
+
+### 2. Architecture & Decision Highlights (ADR-023)
+- **Strict Metric Eligibility & Unit Policy (`runtime-simulation-v1`, `packages/db/src/repositories/simulation-telemetry.ts`)**:
+  - Evaluates only active `telemetry_sources`, `node_id`-mapped observations belonging to the scenario's repository and `analysis_run_id`, with Step 68 `telemetry_correlation` confidence $\ge 0.70$ (`ambiguous` and `unmatched` rejected). Telemetry mapping confidence measures correlation quality and is not simulation confidence.
+  - Enforces canonical units and metric semantics: `latency` requires `ms` (`trace.span.duration_ms` deduplicated by `(trace_id, span_id)` or `gauge` metrics with explicit `_ms`/`.duration_ms` suffix, finite $\ge 0$); `error_rate` requires `ratio` in `[0, 1]` (`gauge` `.error_rate` metrics or deduplicated trace-span error ratios). Rejects `sum` counters and incompatible units (`_s`, `error_count`, etc.).
+  - Enforces bounded time window (default 24h, max 30d), freshness (`maxStalenessMs` default 1h), minimum sample count (`minSampleCount` default 5), and bounded SQL retrieval (`MAX_SIMULATION_OBSERVATION_ROWS = 25_000`) using existing `observations` indexes under PostgreSQL `FORCE ROW LEVEL SECURITY`.
+- **Deterministic Simulation Integration (`packages/shared-types/src/simulation-rules.ts`, `packages/db/src/repositories/simulation-engine.ts`)**:
+  - Static simulation remains the default (`use_runtime_telemetry: false`).
+  - When enabled and eligible, `appendRuntimeTelemetryAssumptions` appends descriptive runtime-observation assumptions (e.g. elevated or nominal p95 latency and error rate) to matched rule decisions while preserving `resultingState`, `ruleId`, `affectedNode`, `capped`, `confidence`, and propagation paths identically to the static baseline. Missing or rejected metrics fall back cleanly to static assumptions with explicit rejection reasons.
+- **Provenance & Backward-Compatible API (`apps/api/src/http/simulation-request.ts`, `simulation-response.ts`, `simulation.ts`)**:
+  - `EvidenceWriter.createSimulationStateEvidence` records `metadata.runtimeTelemetry` (`source: "runtime-observed" | "static-assumption"`, `policyVersion`, `dependencyNodeId`, `nodeEvaluation`, `supportingObservationIds`, `supportingEvidenceIds`) attributed to the dependency node (`edge.targetNodeId`) that informed the causal step, while keeping static `graph_edge` evidence untouched.
+  - `POST /api/v1/scenarios/:id/run` accepts optional `use_runtime_telemetry` and `runtime_telemetry` configuration, returning optional `runtime_telemetry` summary on `SimulationResponse` when enabled.

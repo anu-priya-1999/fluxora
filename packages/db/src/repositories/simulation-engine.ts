@@ -3,6 +3,8 @@ import type {
   GraphEdge,
   GraphNode,
   GraphEdgeType,
+  RuntimeNodeTelemetrySummary,
+  RuntimeTelemetrySimulationOptions,
   ScenarioFailureType,
   Simulation,
   SimulationCausalStep,
@@ -15,6 +17,7 @@ import type {
   SimulationResult,
   SimulationResultState,
   SimulationRuleTable,
+  SimulationRuntimeTelemetrySummary,
 } from "@fluxora/shared-types";
 import {
   DEFAULT_SIMULATION_RULE_TABLE,
@@ -22,6 +25,7 @@ import {
   createSimulationRuleInputFromEdge,
   evaluateSimulationRule,
   RULE_ID_TARGET_FAILURE,
+  RUNTIME_SIMULATION_POLICY_VERSION,
   SIMULATION_NARRATION_JOB_TYPE,
   simulationNarrationIdempotencyKey,
 } from "@fluxora/shared-types";
@@ -30,6 +34,10 @@ import type pg from "pg";
 import { withTenant } from "../tenant.ts";
 import { EvidenceWriter } from "./evidence-writer.ts";
 import { getGraphStateForAnalysisRunTx } from "./graph-diff.ts";
+import {
+  loadRuntimeTelemetryForSimulationTx,
+  type EvaluatedSimulationTelemetryOutput,
+} from "./simulation-telemetry.ts";
 import {
   ScenarioNotFoundError,
   SimulationNotFoundError,
@@ -209,7 +217,9 @@ export function runSimulationEngine(
   const targetAssumptions: readonly string[] =
     failureType === "unavailable"
       ? ["Scenario target node directly seeded as failed (unavailable)"]
-      : ["Scenario target node directly seeded as degraded (latency injection)"];
+      : [
+          "Scenario target node directly seeded as degraded (latency injection)",
+        ];
 
   const seedStep: SimulationCausalStep = {
     nodeId: targetNode.id,
@@ -262,7 +272,9 @@ export function runSimulationEngine(
       const currentSourceState = stateMap.get(edge.sourceNodeId)!;
       const currentTargetState = stateMap.get(edge.targetNodeId)!;
 
-      // Construct rule input using Step 53 adapter
+      // Construct rule input using Step 53 adapter + optional Step 70 runtime telemetry
+      const targetRuntimeTelemetry: RuntimeNodeTelemetrySummary | undefined =
+        input.runtimeTelemetry?.get(edge.targetNodeId);
       const ruleInput = createSimulationRuleInputFromEdge(
         edge as GraphEdge,
         currentSourceState,
@@ -272,12 +284,18 @@ export function runSimulationEngine(
           sourceNodeName: sourceNode.name,
           targetNodeName: targetNode.name,
           isWriteFailure:
-            (currentTargetState === "failed" || currentTargetState === "degraded") &&
+            (currentTargetState === "failed" ||
+              currentTargetState === "degraded") &&
             (edge.edgeType === "WRITES" || edge.edgeType === "QUERIES_DB"),
+          targetRuntimeTelemetry,
         },
       );
 
-      const decision = evaluateSimulationRule(ruleInput, ruleTable);
+      const decision = evaluateSimulationRule(
+        ruleInput,
+        ruleTable,
+        input.runtimeTelemetryThresholds,
+      );
       if (
         !decision.matched ||
         !decision.resultingState ||
@@ -385,6 +403,7 @@ export interface ExecuteSimulationOptions {
   readonly ruleTable?: SimulationRuleTable;
   readonly maxIterations?: number;
   readonly enqueueNarrationJob?: boolean;
+  readonly runtimeTelemetry?: RuntimeTelemetrySimulationOptions | undefined;
 }
 
 export interface ExecuteSimulationResult {
@@ -393,6 +412,9 @@ export interface ExecuteSimulationResult {
   readonly savedResults: readonly SimulationResult[];
   readonly evidence: readonly EvidenceRecord[];
   readonly enqueuedJobId?: string | null;
+  readonly runtimeTelemetrySummary?:
+    | SimulationRuntimeTelemetrySummary
+    | undefined;
 }
 
 interface ScenarioDbRow {
@@ -442,7 +464,9 @@ export async function executeSimulation(
   options?: ExecuteSimulationOptions,
 ): Promise<ExecuteSimulationResult> {
   if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(simulationId)) {
-    throw new SimulationEngineValidationError("Invalid organizationId or simulationId UUID.");
+    throw new SimulationEngineValidationError(
+      "Invalid organizationId or simulationId UUID.",
+    );
   }
 
   try {
@@ -458,7 +482,9 @@ export async function executeSimulation(
 
       const simRow = simRes.rows[0];
       if (!simRow) {
-        throw new SimulationNotFoundError("Simulation not found or inaccessible for this organization.");
+        throw new SimulationNotFoundError(
+          "Simulation not found or inaccessible for this organization.",
+        );
       }
 
       // 2. Fetch Scenario
@@ -471,7 +497,9 @@ export async function executeSimulation(
 
       const scenarioRow = scenarioRes.rows[0];
       if (!scenarioRow) {
-        throw new ScenarioNotFoundError("Scenario not found or inaccessible for this organization.");
+        throw new ScenarioNotFoundError(
+          "Scenario not found or inaccessible for this organization.",
+        );
       }
 
       // 3. Validate MVP failure type
@@ -520,6 +548,23 @@ export async function executeSimulation(
         })),
       };
 
+      // 5b. Optionally load bounded, tenant-scoped runtime telemetry (Step 70)
+      let telemetryOut: EvaluatedSimulationTelemetryOutput | undefined;
+      if (options?.runtimeTelemetry?.enabled) {
+        const asOfDate = options.runtimeTelemetry.asOf
+          ? new Date(options.runtimeTelemetry.asOf)
+          : undefined;
+        telemetryOut = await loadRuntimeTelemetryForSimulationTx(client, {
+          repositoryId: scenarioRow.repository_id,
+          analysisRunId: simRow.analysis_run_id,
+          nodeIds: nodes.map((n) => n.id ?? "").filter((id) => id.length > 0),
+          windowMs: options.runtimeTelemetry.windowMs,
+          maxStalenessMs: options.runtimeTelemetry.maxStalenessMs,
+          minSampleCount: options.runtimeTelemetry.minSampleCount,
+          asOf: asOfDate,
+        });
+      }
+
       // 6. Execute pure Simulation Engine
       const engineResult = runSimulationEngine({
         scenario: {
@@ -530,6 +575,13 @@ export async function executeSimulation(
         },
         graph: graphSnapshot,
         ruleTable: options?.ruleTable,
+        runtimeTelemetry: telemetryOut?.byNodeId,
+        runtimeTelemetryThresholds: options?.runtimeTelemetry
+          ? {
+              latencyThresholdMs: options.runtimeTelemetry.latencyThresholdMs,
+              errorRateThreshold: options.runtimeTelemetry.errorRateThreshold,
+            }
+          : undefined,
         options:
           options?.maxIterations !== undefined
             ? { maxIterations: options.maxIterations }
@@ -582,11 +634,16 @@ export async function executeSimulation(
       // 8. Construct simulation_state evidence using EvidenceWriter
       const evidenceInputs = [];
       const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+      const edgeMap = new Map(edges.map((e) => [e.id, e]));
 
       for (const saved of savedResults) {
-        const lastStep = Array.isArray(saved.propagationPath) && saved.propagationPath.length > 0
-          ? (saved.propagationPath[saved.propagationPath.length - 1] as SimulationCausalStep)
-          : undefined;
+        const lastStep =
+          Array.isArray(saved.propagationPath) &&
+          saved.propagationPath.length > 0
+            ? (saved.propagationPath[
+                saved.propagationPath.length - 1
+              ] as SimulationCausalStep)
+            : undefined;
 
         const edgeId =
           lastStep && typeof lastStep === "object" && lastStep.edgeId
@@ -623,13 +680,46 @@ export async function executeSimulation(
 
         const node = nodeMap.get(saved.nodeId);
         const filePath =
-          edgeEvidence?.file_path ??
-          node?.path ??
-          "simulation:scenario-target";
+          edgeEvidence?.file_path ?? node?.path ?? "simulation:scenario-target";
 
         const relationshipDescription = edgeId
           ? `Simulation state changed from ${lastStep?.previousState ?? "healthy"} to ${saved.resultingState} because rule ${saved.ruleApplied} propagated impairment across graph edge ${edgeId}.`
           : `Simulation state set to ${saved.resultingState} because node is the directly seeded failure target of scenario.`;
+
+        // Telemetry used in a causal step belongs to the dependency node (edge.targetNodeId),
+        // not necessarily the affected node (saved.nodeId).
+        const evaluatedEdge = edgeId ? edgeMap.get(edgeId) : undefined;
+        const telemetryNodeId = evaluatedEdge?.targetNodeId ?? null;
+        const lastStepAssumptions =
+          lastStep &&
+          typeof lastStep === "object" &&
+          Array.isArray(lastStep.assumptions)
+            ? lastStep.assumptions
+            : [];
+        const usedRuntimeOnStep =
+          telemetryNodeId !== null &&
+          lastStepAssumptions.some((a) =>
+            a.startsWith("Runtime telemetry for "),
+          );
+        const dependencyTelemetry = telemetryNodeId
+          ? telemetryOut?.byNodeId.get(telemetryNodeId)
+          : undefined;
+        const acceptedEvaluations = [
+          dependencyTelemetry?.latency,
+          dependencyTelemetry?.errorRate,
+        ].filter(
+          (ev): ev is NonNullable<typeof ev> => ev?.status === "accepted",
+        );
+        const supportingObservationIds = Array.from(
+          new Set(
+            acceptedEvaluations.flatMap((ev) => ev.supportingObservationIds),
+          ),
+        );
+        const supportingEvidenceIds = Array.from(
+          new Set(
+            acceptedEvaluations.flatMap((ev) => ev.supportingEvidenceIds),
+          ),
+        );
 
         const evInput = EvidenceWriter.createSimulationStateEvidence({
           organizationId,
@@ -651,6 +741,29 @@ export async function executeSimulation(
             simulationId,
             propagationPath: saved.propagationPath,
             assumptions: saved.assumptions,
+            ...(telemetryOut
+              ? {
+                  runtimeTelemetry: {
+                    policyVersion: RUNTIME_SIMULATION_POLICY_VERSION,
+                    source: usedRuntimeOnStep
+                      ? "runtime-observed"
+                      : "static-assumption",
+                    usedRuntimeTelemetry: usedRuntimeOnStep,
+                    windowStart: telemetryOut.windowStart.toISOString(),
+                    windowEnd: telemetryOut.windowEnd.toISOString(),
+                    ...(telemetryNodeId
+                      ? { dependencyNodeId: telemetryNodeId }
+                      : {}),
+                    ...(dependencyTelemetry
+                      ? {
+                          nodeEvaluation: dependencyTelemetry,
+                          supportingObservationIds,
+                          supportingEvidenceIds,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
           },
         });
 
@@ -715,13 +828,21 @@ export async function executeSimulation(
         savedResults,
         evidence: writtenEvidence,
         enqueuedJobId,
+        ...(telemetryOut
+          ? { runtimeTelemetrySummary: telemetryOut.summary }
+          : {}),
       };
     });
   } catch (error) {
     // On failure: transaction rolls back atomically.
     // Update simulation status to 'failed' in a separate connection.
     try {
-      await updateSimulationStatus(pool, organizationId, simulationId, "failed");
+      await updateSimulationStatus(
+        pool,
+        organizationId,
+        simulationId,
+        "failed",
+      );
     } catch {
       // Best-effort status update; keep original error
     }

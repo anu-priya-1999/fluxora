@@ -247,9 +247,15 @@ export interface SimulationRuleInput {
   readonly targetNodeName?: string | undefined;
 
   /**
-   * Raw metadata map from the GraphEdge, allowing rules to inspect custom properties.
-   */
+ * Raw metadata map from the GraphEdge, allowing rules to inspect custom properties.
+ */
   readonly metadata?: Record<string, unknown> | undefined;
+
+  /**
+   * Optional validated runtime telemetry summary for the edge's target/dependency node (Step 70).
+   * Absent or ineligible metrics fall back to static assumptions.
+   */
+  readonly targetRuntimeTelemetry?: RuntimeNodeTelemetrySummary | undefined;
 }
 
 /**
@@ -373,6 +379,76 @@ export interface SimulationGraphSnapshot {
   readonly edges: readonly (GraphEdge | SimulationEdge)[];
 }
 
+// ---------------------------------------------------------------------------
+// Step 70: Runtime Telemetry Inputs for Deterministic Simulation
+// ---------------------------------------------------------------------------
+
+export const RUNTIME_SIMULATION_POLICY_VERSION = "runtime-simulation-v1" as const;
+
+export const RuntimeMetricTypes = ["latency", "error_rate"] as const;
+export type RuntimeMetricType = (typeof RuntimeMetricTypes)[number];
+
+export const RuntimeMetricUnits = ["ms", "ratio"] as const;
+export type RuntimeMetricUnit = (typeof RuntimeMetricUnits)[number];
+
+export const RuntimeMetricRejectionReasons = [
+  "missing_metrics",
+  "stale_telemetry",
+  "insufficient_samples",
+  "incompatible_unit",
+  "invalid_metric_semantics",
+  "low_mapping_confidence",
+  "ambiguous_mapping",
+  "inactive_telemetry_source",
+  "invalid_numeric_value",
+] as const;
+
+export type RuntimeMetricRejectionReason =
+  (typeof RuntimeMetricRejectionReasons)[number];
+
+export interface RuntimeMetricEvaluation {
+  readonly nodeId: string;
+  readonly metricType: RuntimeMetricType;
+  readonly status: "accepted" | "rejected";
+  readonly unit: RuntimeMetricUnit | null;
+  readonly metricName: string | null;
+  readonly value: number | null;
+  readonly sampleCount: number;
+  readonly telemetrySourceId: string | null;
+  readonly mappingConfidence: number | null;
+  readonly windowStart: string;
+  readonly windowEnd: string;
+  readonly latestObservedAt: string | null;
+  readonly rejectionReason: RuntimeMetricRejectionReason | null;
+  readonly supportingObservationIds: readonly string[];
+  readonly supportingEvidenceIds: readonly string[];
+}
+
+export interface RuntimeNodeTelemetrySummary {
+  readonly nodeId: string;
+  readonly latency?: RuntimeMetricEvaluation | undefined;
+  readonly errorRate?: RuntimeMetricEvaluation | undefined;
+}
+
+export interface RuntimeTelemetrySimulationOptions {
+  readonly enabled: boolean;
+  readonly windowMs?: number | undefined;
+  readonly maxStalenessMs?: number | undefined;
+  readonly minSampleCount?: number | undefined;
+  readonly latencyThresholdMs?: number | undefined;
+  readonly errorRateThreshold?: number | undefined;
+  readonly asOf?: string | undefined;
+}
+
+export interface SimulationRuntimeTelemetrySummary {
+  readonly enabled: boolean;
+  readonly policy_version: string;
+  readonly used_runtime_telemetry: boolean;
+  readonly window_start: string;
+  readonly window_end: string;
+  readonly evaluated_nodes: readonly RuntimeNodeTelemetrySummary[];
+}
+
 /**
  * Input contract for the pure Simulation Engine propagation runner.
  */
@@ -385,6 +461,11 @@ export interface SimulationEngineInput {
   };
   readonly graph: SimulationGraphSnapshot;
   readonly ruleTable?: SimulationRuleTable | undefined;
+  readonly runtimeTelemetry?: ReadonlyMap<string, RuntimeNodeTelemetrySummary> | undefined;
+  readonly runtimeTelemetryThresholds?: {
+    readonly latencyThresholdMs?: number | undefined;
+    readonly errorRateThreshold?: number | undefined;
+  } | undefined;
   readonly options?: {
     readonly maxIterations?: number | undefined;
   } | undefined;
@@ -453,6 +534,15 @@ export interface ScenarioResponse {
  */
 export interface RunScenarioRequest {
   readonly analysis_run_id?: string | undefined;
+  readonly use_runtime_telemetry?: boolean | undefined;
+  readonly runtime_telemetry?: {
+    readonly enabled?: boolean | undefined;
+    readonly window_ms?: number | undefined;
+    readonly max_staleness_ms?: number | undefined;
+    readonly min_sample_count?: number | undefined;
+    readonly latency_threshold_ms?: number | undefined;
+    readonly error_rate_threshold?: number | undefined;
+  } | undefined;
 }
 
 /**
@@ -494,6 +584,7 @@ export interface SimulationResponse {
   readonly iterations?: number | undefined;
   readonly ai_analysis_id?: string | null | undefined;
   readonly ai_analysis_status?: AIAnalysisStatus | undefined;
+  readonly runtime_telemetry?: SimulationRuntimeTelemetrySummary | undefined;
 }
 
 /**

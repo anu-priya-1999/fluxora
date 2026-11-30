@@ -767,6 +767,9 @@ export async function handleRunScenario(
     // exclusively for test harnesses where executeSimulation is mocked in-memory without a database.
     const execResult = await execSim(pool, user.organizationId, simulation.id, {
       enqueueNarrationJob: !deps?.narrateSimulation && !deps?.enqueueJob,
+      ...(parsedInput.runtimeTelemetry?.enabled
+        ? { runtimeTelemetry: parsedInput.runtimeTelemetry }
+        : {}),
     });
 
     // Post-simulation AI narration trigger (isolated from deterministic simulation result)
@@ -824,6 +827,9 @@ export async function handleRunScenario(
         {
           converged: execResult.engineResult.converged,
           iterations: execResult.engineResult.iterations,
+          ...(execResult.runtimeTelemetrySummary !== undefined
+            ? { runtimeTelemetry: execResult.runtimeTelemetrySummary }
+            : {}),
         },
         aiAnalysisRecord,
       ),

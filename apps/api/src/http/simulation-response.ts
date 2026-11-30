@@ -7,6 +7,7 @@ import type {
   SimulationResult,
   SimulationResultResponse,
   SimulationResultsListResponse,
+  SimulationRuntimeTelemetrySummary,
 } from "@fluxora/shared-types";
 
 export function formatScenarioResponse(scenario: Scenario): ScenarioResponse {
@@ -54,6 +55,7 @@ export function formatSimulationResponse(
   metadata?: {
     readonly converged?: boolean | undefined;
     readonly iterations?: number | undefined;
+    readonly runtimeTelemetry?: SimulationRuntimeTelemetrySummary | undefined;
   } | undefined,
   aiAnalysis?: AIAnalysis | null,
 ): SimulationResponse {
@@ -102,6 +104,9 @@ export function formatSimulationResponse(
         : {}),
       ...(metadata?.iterations !== undefined
         ? { iterations: metadata.iterations }
+        : {}),
+      ...(metadata?.runtimeTelemetry !== undefined
+        ? { runtime_telemetry: metadata.runtimeTelemetry }
         : {}),
     };
   }

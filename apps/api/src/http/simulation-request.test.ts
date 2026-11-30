@@ -254,5 +254,50 @@ describe("parseRunScenarioBody", () => {
         err.message.includes("analysis_run_id must be a valid UUID"),
     );
   });
+
+  it("parses valid optional use_runtime_telemetry and runtime_telemetry options", () => {
+    const input = parseRunScenarioBody({
+      use_runtime_telemetry: true,
+      runtime_telemetry: {
+        window_ms: 3600000,
+        max_staleness_ms: 600000,
+        min_sample_count: 10,
+        latency_threshold_ms: 250,
+        error_rate_threshold: 0.02,
+      },
+    });
+    assert.deepEqual(input.runtimeTelemetry, {
+      enabled: true,
+      windowMs: 3600000,
+      maxStalenessMs: 600000,
+      minSampleCount: 10,
+      latencyThresholdMs: 250,
+      errorRateThreshold: 0.02,
+    });
+  });
+
+  it("rejects invalid runtime_telemetry bounds", () => {
+    assert.throws(
+      () =>
+        parseRunScenarioBody({
+          use_runtime_telemetry: "yes",
+        }),
+      (err: unknown) =>
+        err instanceof SimulationRequestValidationError &&
+        err.message.includes("use_runtime_telemetry must be a boolean"),
+    );
+    assert.throws(
+      () =>
+        parseRunScenarioBody({
+          runtime_telemetry: {
+            enabled: true,
+            error_rate_threshold: 1.5,
+          },
+        }),
+      (err: unknown) =>
+        err instanceof SimulationRequestValidationError &&
+        err.message.includes("error_rate_threshold must be a finite number between 0 and 1"),
+    );
+  });
 });
 
