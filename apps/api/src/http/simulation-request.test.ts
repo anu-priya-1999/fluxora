@@ -299,5 +299,41 @@ describe("parseRunScenarioBody", () => {
         err.message.includes("error_rate_threshold must be a finite number between 0 and 1"),
     );
   });
+
+  it("parses valid enable_rule_overrides when runtime telemetry is enabled and rejects invalid combinations (Step 71)", () => {
+    const valid = parseRunScenarioBody({
+      use_runtime_telemetry: true,
+      runtime_telemetry: {
+        enable_rule_overrides: true,
+      },
+    });
+    assert.equal(valid.runtimeTelemetry?.enabled, true);
+    assert.equal(valid.runtimeTelemetry?.enableRuleOverrides, true);
+
+    assert.throws(
+      () =>
+        parseRunScenarioBody({
+          runtime_telemetry: {
+            enable_rule_overrides: true,
+          },
+        }),
+      (err: unknown) =>
+        err instanceof SimulationRequestValidationError &&
+        err.message.includes("enable_rule_overrides requires runtime telemetry to be enabled"),
+    );
+
+    assert.throws(
+      () =>
+        parseRunScenarioBody({
+          use_runtime_telemetry: true,
+          runtime_telemetry: {
+            enable_rule_overrides: "yes",
+          },
+        }),
+      (err: unknown) =>
+        err instanceof SimulationRequestValidationError &&
+        err.message.includes("enable_rule_overrides must be a boolean"),
+    );
+  });
 });
 

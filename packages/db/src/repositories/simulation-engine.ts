@@ -24,7 +24,9 @@ import {
   isStateMoreSevere,
   createSimulationRuleInputFromEdge,
   evaluateSimulationRule,
+  RULE_ID_CALLS_CIRCUIT_BREAKER,
   RULE_ID_TARGET_FAILURE,
+  RUNTIME_OVERRIDE_POLICY_VERSION,
   RUNTIME_SIMULATION_POLICY_VERSION,
   SIMULATION_NARRATION_JOB_TYPE,
   simulationNarrationIdempotencyKey,
@@ -34,6 +36,10 @@ import type pg from "pg";
 import { withTenant } from "../tenant.ts";
 import { EvidenceWriter } from "./evidence-writer.ts";
 import { getGraphStateForAnalysisRunTx } from "./graph-diff.ts";
+import {
+  loadCircuitBreakerOverridesForSimulationTx,
+  type EvaluatedCircuitBreakerOverridesOutput,
+} from "./simulation-circuit-breaker.ts";
 import {
   loadRuntimeTelemetryForSimulationTx,
   type EvaluatedSimulationTelemetryOutput,
@@ -273,9 +279,10 @@ export function runSimulationEngine(
       const currentTargetState = stateMap.get(edge.targetNodeId)!;
 
       // Construct rule input using Step 53 adapter + optional Step 70 runtime telemetry
+      // + optional Step 71 in-memory circuit-breaker override overlay
       const targetRuntimeTelemetry: RuntimeNodeTelemetrySummary | undefined =
         input.runtimeTelemetry?.get(edge.targetNodeId);
-      const ruleInput = createSimulationRuleInputFromEdge(
+      const baseRuleInput = createSimulationRuleInputFromEdge(
         edge as GraphEdge,
         currentSourceState,
         currentTargetState,
@@ -291,6 +298,17 @@ export function runSimulationEngine(
         },
       );
 
+      const edgeOverride = input.runtimeEdgeOverrides?.get(edge.id);
+      const applyCircuitBreakerOverlay =
+        edgeOverride?.hasCircuitBreakerOverride === true &&
+        edge.edgeType === "CALLS" &&
+        baseRuleInput.sync !== false &&
+        baseRuleInput.hasCircuitBreaker === "unknown";
+
+      const ruleInput = applyCircuitBreakerOverlay
+        ? { ...baseRuleInput, hasCircuitBreaker: true as const }
+        : baseRuleInput;
+
       const decision = evaluateSimulationRule(
         ruleInput,
         ruleTable,
@@ -303,6 +321,22 @@ export function runSimulationEngine(
         !decision.affectedNode
       ) {
         continue;
+      }
+
+      const stepAssumptions: string[] = [...decision.assumptions];
+      if (
+        edgeOverride?.evaluation != null &&
+        decision.ruleId === RULE_ID_CALLS_CIRCUIT_BREAKER
+      ) {
+        if (edgeOverride.evaluation.status === "applied") {
+          stepAssumptions.push(
+            `Runtime circuit-breaker override (${edgeOverride.evaluation.metricName}=${edgeOverride.evaluation.observedTripCount} trips over ${edgeOverride.evaluation.sampleCount} samples) derived hasCircuitBreaker=true for edge ${edge.id}.`,
+          );
+        } else if (edgeOverride.evaluation.status === "corroborated") {
+          stepAssumptions.push(
+            `Runtime circuit-breaker telemetry (${edgeOverride.evaluation.metricName}=${edgeOverride.evaluation.observedTripCount} trips over ${edgeOverride.evaluation.sampleCount} samples) corroborated static hasCircuitBreaker=true for edge ${edge.id}.`,
+          );
+        }
       }
 
       const affectedNodeId =
@@ -338,14 +372,14 @@ export function runSimulationEngine(
         ruleVersion: decision.ruleVersion,
         previousState: currentAffectedState,
         resultingState: proposedState,
-        assumptions: decision.assumptions,
+        assumptions: stepAssumptions,
         confidence: decision.confidence,
         capped: decision.capped,
       };
 
       const newPath = [...triggerPath, causalStep];
       const combinedAssumptions = Array.from(
-        new Set([...(triggerData?.assumptions ?? []), ...decision.assumptions]),
+        new Set([...(triggerData?.assumptions ?? []), ...stepAssumptions]),
       );
 
       nodeDataMap.set(affectedNodeId, {
@@ -548,8 +582,9 @@ export async function executeSimulation(
         })),
       };
 
-      // 5b. Optionally load bounded, tenant-scoped runtime telemetry (Step 70)
+      // 5b. Optionally load bounded, tenant-scoped runtime telemetry (Step 70 & Step 71)
       let telemetryOut: EvaluatedSimulationTelemetryOutput | undefined;
+      let cbOverridesOut: EvaluatedCircuitBreakerOverridesOutput | undefined;
       if (options?.runtimeTelemetry?.enabled) {
         const asOfDate = options.runtimeTelemetry.asOf
           ? new Date(options.runtimeTelemetry.asOf)
@@ -563,6 +598,22 @@ export async function executeSimulation(
           minSampleCount: options.runtimeTelemetry.minSampleCount,
           asOf: asOfDate,
         });
+
+        if (options.runtimeTelemetry.enableRuleOverrides) {
+          cbOverridesOut = await loadCircuitBreakerOverridesForSimulationTx(
+            client,
+            {
+              repositoryId: scenarioRow.repository_id,
+              analysisRunId: simRow.analysis_run_id,
+              nodes: graphSnapshot.nodes,
+              edges: graphSnapshot.edges,
+              windowMs: options.runtimeTelemetry.windowMs,
+              maxStalenessMs: options.runtimeTelemetry.maxStalenessMs,
+              minSampleCount: options.runtimeTelemetry.minSampleCount,
+              asOf: asOfDate,
+            },
+          );
+        }
       }
 
       // 6. Execute pure Simulation Engine
@@ -576,6 +627,7 @@ export async function executeSimulation(
         graph: graphSnapshot,
         ruleTable: options?.ruleTable,
         runtimeTelemetry: telemetryOut?.byNodeId,
+        runtimeEdgeOverrides: cbOverridesOut?.overridesByEdgeId,
         runtimeTelemetryThresholds: options?.runtimeTelemetry
           ? {
               latencyThresholdMs: options.runtimeTelemetry.latencyThresholdMs,
@@ -696,11 +748,20 @@ export async function executeSimulation(
           Array.isArray(lastStep.assumptions)
             ? lastStep.assumptions
             : [];
+        const cbEvaluation =
+          edgeId && cbOverridesOut
+            ? cbOverridesOut.evaluations.find((ev) => ev.edgeId === edgeId)
+            : undefined;
+        const usedCbOverrideOnStep =
+          cbEvaluation !== undefined &&
+          (cbEvaluation.status === "applied" ||
+            cbEvaluation.status === "corroborated");
         const usedRuntimeOnStep =
-          telemetryNodeId !== null &&
-          lastStepAssumptions.some((a) =>
-            a.startsWith("Runtime telemetry for "),
-          );
+          usedCbOverrideOnStep ||
+          (telemetryNodeId !== null &&
+            lastStepAssumptions.some((a) =>
+              a.startsWith("Runtime telemetry for "),
+            ));
         const dependencyTelemetry = telemetryNodeId
           ? telemetryOut?.byNodeId.get(telemetryNodeId)
           : undefined;
@@ -711,14 +772,18 @@ export async function executeSimulation(
           (ev): ev is NonNullable<typeof ev> => ev?.status === "accepted",
         );
         const supportingObservationIds = Array.from(
-          new Set(
-            acceptedEvaluations.flatMap((ev) => ev.supportingObservationIds),
-          ),
+          new Set([
+            ...acceptedEvaluations.flatMap((ev) => ev.supportingObservationIds),
+            ...(usedCbOverrideOnStep
+              ? cbEvaluation.supportingObservationIds
+              : []),
+          ]),
         );
         const supportingEvidenceIds = Array.from(
-          new Set(
-            acceptedEvaluations.flatMap((ev) => ev.supportingEvidenceIds),
-          ),
+          new Set([
+            ...acceptedEvaluations.flatMap((ev) => ev.supportingEvidenceIds),
+            ...(usedCbOverrideOnStep ? cbEvaluation.supportingEvidenceIds : []),
+          ]),
         );
 
         const evInput = EvidenceWriter.createSimulationStateEvidence({
@@ -759,6 +824,40 @@ export async function executeSimulation(
                           nodeEvaluation: dependencyTelemetry,
                           supportingObservationIds,
                           supportingEvidenceIds,
+                        }
+                      : {}),
+                    ...(cbEvaluation
+                      ? {
+                          runtimeCircuitBreakerOverride: {
+                            runtimePolicyVersion:
+                              RUNTIME_SIMULATION_POLICY_VERSION,
+                            overridePolicyVersion:
+                              RUNTIME_OVERRIDE_POLICY_VERSION,
+                            staticEdgeId: edgeId,
+                            callerNodeId:
+                              evaluatedEdge?.sourceNodeId ??
+                              cbEvaluation.callerNodeId,
+                            dependencyNodeId:
+                              evaluatedEdge?.targetNodeId ??
+                              cbEvaluation.dependencyNodeId,
+                            metricName: cbEvaluation.metricName,
+                            metricUnit: cbEvaluation.metricUnit,
+                            observedTripCount: cbEvaluation.observedTripCount,
+                            windowStart: cbEvaluation.windowStart,
+                            windowEnd: cbEvaluation.windowEnd,
+                            acceptedSampleCount: cbEvaluation.sampleCount,
+                            callerMappingConfidence:
+                              cbEvaluation.callerMappingConfidence,
+                            dependencyMappingConfidence:
+                              cbEvaluation.dependencyMappingConfidence,
+                            supportingObservationIds:
+                              cbEvaluation.supportingObservationIds,
+                            supportingEvidenceIds:
+                              cbEvaluation.supportingEvidenceIds,
+                            applied: cbEvaluation.status === "applied",
+                            status: cbEvaluation.status,
+                            reason: cbEvaluation.reason,
+                          },
                         }
                       : {}),
                   },
@@ -822,14 +921,35 @@ export async function executeSimulation(
         createdAt: completedRow.created_at,
       };
 
+      const runtimeTelemetrySummary: SimulationRuntimeTelemetrySummary | undefined =
+        telemetryOut
+          ? {
+              ...telemetryOut.summary,
+              ...(cbOverridesOut
+                ? {
+                    used_runtime_telemetry:
+                      telemetryOut.summary.used_runtime_telemetry ||
+                      cbOverridesOut.evaluations.some(
+                        (ev) =>
+                          ev.status === "applied" ||
+                          ev.status === "corroborated",
+                      ),
+                    rule_overrides_enabled: true,
+                    override_policy_version: cbOverridesOut.policyVersion,
+                    circuit_breaker_overrides: cbOverridesOut.evaluations,
+                  }
+                : {}),
+            }
+          : undefined;
+
       return {
         simulation: finalSimulation,
         engineResult,
         savedResults,
         evidence: writtenEvidence,
         enqueuedJobId,
-        ...(telemetryOut
-          ? { runtimeTelemetrySummary: telemetryOut.summary }
+        ...(runtimeTelemetrySummary !== undefined
+          ? { runtimeTelemetrySummary }
           : {}),
       };
     });

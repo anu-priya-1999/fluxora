@@ -71,6 +71,14 @@ export const TelemetryAggregationTemporalities = [
 export type TelemetryAggregationTemporality =
   (typeof TelemetryAggregationTemporalities)[number];
 
+/** Fluxora-owned canonical circuit-breaker trip counter metric (Step 71). */
+export const FLUXORA_CIRCUIT_BREAKER_TRIP_COUNT_METRIC =
+  "fluxora.circuit_breaker.trip_count" as const;
+
+/** Explicit OTLP data-point attribute identifying the target dependency service (Step 71). */
+export const FLUXORA_DEPENDENCY_SERVICE_ATTR =
+  "fluxora.dependency.service" as const;
+
 export interface Observation {
   id: string;
   telemetrySourceId: string;
@@ -84,6 +92,10 @@ export interface Observation {
   createdAt: Date;
   /** Preserved runtime service identity (`service.name`) when ingested via OTLP. */
   serviceName?: string | null;
+  /** Preserved target dependency service identity (`fluxora.dependency.service`) when ingested via OTLP (Step 71). */
+  dependencyServiceName?: string | null;
+  /** Preserved OTLP metric unit (`metric.unit`) when ingested via OTLP (Step 71). */
+  metricUnit?: string | null;
   signalType?: TelemetrySignalType | null;
   metricKind?: TelemetryMetricKind | null;
   aggregationTemporality?: TelemetryAggregationTemporality | null;
@@ -124,7 +136,9 @@ export interface TelemetryCorrelationResult {
 
 export interface NormalizedTelemetryObservation {
   readonly serviceName: string;
+  readonly dependencyServiceName?: string | undefined;
   readonly metricName: string;
+  readonly metricUnit?: string | undefined;
   readonly value: string;
   readonly observedAt: Date;
   readonly signalType: TelemetrySignalType;

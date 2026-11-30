@@ -318,6 +318,26 @@ export function parseRunScenarioBody(body: unknown): ParsedRunScenarioInput {
       );
     }
     const enabled = (rt["enabled"] as boolean | undefined) ?? rawUseRt ?? false;
+    const rawEnableOverrides =
+      rt["enable_rule_overrides"] ?? rt["enableRuleOverrides"];
+    if (
+      rawEnableOverrides !== undefined &&
+      typeof rawEnableOverrides !== "boolean"
+    ) {
+      throw new SimulationRequestValidationError(
+        "runtime_telemetry.enable_rule_overrides must be a boolean.",
+        "invalid_request",
+        400,
+      );
+    }
+    const enableRuleOverrides = rawEnableOverrides as boolean | undefined;
+    if (enableRuleOverrides === true && !enabled) {
+      throw new SimulationRequestValidationError(
+        "runtime_telemetry.enable_rule_overrides requires runtime telemetry to be enabled.",
+        "invalid_request",
+        400,
+      );
+    }
     const windowMs = parseOptionalBoundedInt(
       rt["window_ms"] ?? rt["windowMs"],
       "runtime_telemetry.window_ms",
@@ -370,6 +390,7 @@ export function parseRunScenarioBody(body: unknown): ParsedRunScenarioInput {
 
     runtimeTelemetry = {
       enabled,
+      ...(enableRuleOverrides !== undefined ? { enableRuleOverrides } : {}),
       ...(windowMs !== undefined ? { windowMs } : {}),
       ...(maxStalenessMs !== undefined ? { maxStalenessMs } : {}),
       ...(minSampleCount !== undefined ? { minSampleCount } : {}),

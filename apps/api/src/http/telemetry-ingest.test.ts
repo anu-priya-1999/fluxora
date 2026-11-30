@@ -778,4 +778,365 @@ describe("Step 68: POST /api/v1/telemetry/sources/:id/ingest (OTLP/HTTP JSON)", 
     assert.equal((r500.body as OtlpStatusErrorResponse).code, 13);
     await new Promise<void>((resolve) => dbFailServer.close(() => resolve()));
   });
+
+  it("parses fluxora.circuit_breaker.trip_count with dependencyServiceName, metricUnit, and delta interval (Step 71)", async () => {
+    capturedInputs = [];
+    const payload = {
+      resourceMetrics: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "api-gateway" } },
+            ],
+          },
+          scopeMetrics: [
+            {
+              metrics: [
+                {
+                  name: "fluxora.circuit_breaker.trip_count",
+                  unit: "1",
+                  sum: {
+                    aggregationTemporality: 1, // DELTA
+                    isMonotonic: true,
+                    dataPoints: [
+                      {
+                        startTimeUnixNano: "1732787940000000000",
+                        timeUnixNano: "1732788000000000000",
+                        asInt: "3",
+                        attributes: [
+                          {
+                            key: "fluxora.dependency.service",
+                            value: { stringValue: "payments-api" },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: {
+        authorization: "Bearer valid-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(res.status, 200);
+    assert.equal(capturedInputs[0]?.observations.length, 1);
+    const obs = capturedInputs[0]!.observations[0]!;
+    assert.equal(obs.serviceName, "api-gateway");
+    assert.equal(obs.dependencyServiceName, "payments-api");
+    assert.equal(obs.metricName, "fluxora.circuit_breaker.trip_count");
+    assert.equal(obs.metricUnit, "1");
+    assert.equal(obs.value, "3");
+    assert.equal(obs.signalType, "metric");
+    assert.equal(obs.metricKind, "sum");
+    assert.equal(obs.aggregationTemporality, "delta");
+    assert.equal(obs.isMonotonic, true);
+    assert.ok(obs.startTime instanceof Date);
+    assert.ok(obs.endTime instanceof Date);
+    assert.equal(obs.endTime!.getTime() - obs.startTime!.getTime(), 60_000);
+  });
+
+  it("rejects malformed or conflicting fluxora.dependency.service attributes and invalid intervals (Step 71)", async () => {
+    capturedInputs = [];
+    const payload = {
+      resourceMetrics: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "api-gateway" } },
+            ],
+          },
+          scopeMetrics: [
+            {
+              metrics: [
+                {
+                  name: "fluxora.circuit_breaker.trip_count",
+                  unit: "1",
+                  sum: {
+                    aggregationTemporality: 1,
+                    isMonotonic: true,
+                    dataPoints: [
+                      // 1. malformed dependency attribute (intValue instead of stringValue)
+                      {
+                        startTimeUnixNano: "1732787940000000000",
+                        timeUnixNano: "1732788000000000000",
+                        asInt: "1",
+                        attributes: [
+                          {
+                            key: "fluxora.dependency.service",
+                            value: { intValue: "123" },
+                          },
+                        ],
+                      },
+                      // 2. duplicate conflicting dependency attributes
+                      {
+                        startTimeUnixNano: "1732787940000000000",
+                        timeUnixNano: "1732788000000000000",
+                        asInt: "1",
+                        attributes: [
+                          {
+                            key: "fluxora.dependency.service",
+                            value: { stringValue: "payments-api" },
+                          },
+                          {
+                            key: "fluxora.dependency.service",
+                            value: { stringValue: "billing-api" },
+                          },
+                        ],
+                      },
+                      // 3. endTime < startTime
+                      {
+                        startTimeUnixNano: "1732788060000000000",
+                        timeUnixNano: "1732788000000000000",
+                        asInt: "1",
+                        attributes: [
+                          {
+                            key: "fluxora.dependency.service",
+                            value: { stringValue: "payments-api" },
+                          },
+                        ],
+                      },
+                      // 4. valid data point so batch partially succeeds
+                      {
+                        startTimeUnixNano: "1732787940000000000",
+                        timeUnixNano: "1732788000000000000",
+                        asInt: "2",
+                        attributes: [
+                          {
+                            key: "fluxora.dependency.service",
+                            value: { stringValue: "payments-api" },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: {
+        authorization: "Bearer valid-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(res.status, 200);
+    const body = res.body as OtlpExportMetricsServiceResponse;
+    assert.equal(body.partialSuccess?.rejectedDataPoints, 3);
+    assert.equal(capturedInputs[0]?.observations.length, 1);
+    assert.equal(capturedInputs[0]?.observations[0]?.value, "2");
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 71 — interval validation tests for fluxora.circuit_breaker.trip_count
+  // ---------------------------------------------------------------------------
+
+  function makeTripCountPayload(dataPoints: unknown[]) {
+    return {
+      resourceMetrics: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "api-gateway" } },
+            ],
+          },
+          scopeMetrics: [
+            {
+              metrics: [
+                {
+                  name: "fluxora.circuit_breaker.trip_count",
+                  unit: "1",
+                  sum: {
+                    aggregationTemporality: 1, // DELTA
+                    isMonotonic: true,
+                    dataPoints,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  const VALID_DEP_ATTR = [
+    { key: "fluxora.dependency.service", value: { stringValue: "payments-api" } },
+  ];
+  const START_NANO = "1732787940000000000";
+  const END_NANO = "1732788000000000000";
+  const REVERSED_END_NANO = "1732787800000000000"; // before START_NANO
+  const INVALID_NANO = "not-a-number";
+
+  it("Step 71 interval: rejects trip_count data point with missing startTimeUnixNano", async () => {
+    capturedInputs = [];
+    const payload = makeTripCountPayload([
+      {
+        // no startTimeUnixNano
+        timeUnixNano: END_NANO,
+        asInt: "1",
+        attributes: VALID_DEP_ATTR,
+      },
+    ]);
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: { authorization: "Bearer valid-token", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    // All rejected → 400 (all-invalid batch)
+    assert.equal(res.status, 400);
+    assert.equal(capturedInputs.length, 0, "no observations accepted");
+  });
+
+  it("Step 71 interval: rejects trip_count data point with missing timeUnixNano", async () => {
+    capturedInputs = [];
+    const payload = makeTripCountPayload([
+      {
+        startTimeUnixNano: START_NANO,
+        // no timeUnixNano
+        asInt: "1",
+        attributes: VALID_DEP_ATTR,
+      },
+    ]);
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: { authorization: "Bearer valid-token", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(res.status, 400);
+    assert.equal(capturedInputs.length, 0, "no observations accepted");
+  });
+
+  it("Step 71 interval: rejects trip_count data point with malformed startTimeUnixNano", async () => {
+    capturedInputs = [];
+    const payload = makeTripCountPayload([
+      {
+        startTimeUnixNano: INVALID_NANO,
+        timeUnixNano: END_NANO,
+        asInt: "1",
+        attributes: VALID_DEP_ATTR,
+      },
+    ]);
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: { authorization: "Bearer valid-token", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(res.status, 400);
+    assert.equal(capturedInputs.length, 0, "no observations accepted");
+  });
+
+  it("Step 71 interval: rejects trip_count data point with malformed timeUnixNano", async () => {
+    capturedInputs = [];
+    const payload = makeTripCountPayload([
+      {
+        startTimeUnixNano: START_NANO,
+        timeUnixNano: INVALID_NANO,
+        asInt: "1",
+        attributes: VALID_DEP_ATTR,
+      },
+    ]);
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: { authorization: "Bearer valid-token", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(res.status, 400);
+    assert.equal(capturedInputs.length, 0, "no observations accepted");
+  });
+
+  it("Step 71 interval: rejects trip_count data point with reversed interval (end < start)", async () => {
+    capturedInputs = [];
+    const payload = makeTripCountPayload([
+      {
+        startTimeUnixNano: START_NANO,
+        timeUnixNano: REVERSED_END_NANO,
+        asInt: "1",
+        attributes: VALID_DEP_ATTR,
+      },
+    ]);
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: { authorization: "Bearer valid-token", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(res.status, 400);
+    assert.equal(capturedInputs.length, 0, "no observations accepted");
+  });
+
+  it("Step 71 interval: accepts valid trip_count data point with both timestamps present and end >= start", async () => {
+    capturedInputs = [];
+    const payload = makeTripCountPayload([
+      {
+        startTimeUnixNano: START_NANO,
+        timeUnixNano: END_NANO,
+        asInt: "5",
+        attributes: VALID_DEP_ATTR,
+      },
+    ]);
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: { authorization: "Bearer valid-token", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(res.status, 200);
+    assert.equal(capturedInputs[0]?.observations.length, 1);
+    const obs = capturedInputs[0]!.observations[0]!;
+    assert.equal(obs.metricName, "fluxora.circuit_breaker.trip_count");
+    assert.equal(obs.value, "5");
+    assert.ok(obs.startTime instanceof Date);
+    assert.ok(obs.endTime instanceof Date);
+    assert.equal(obs.endTime!.getTime() - obs.startTime!.getTime(), 60_000);
+  });
+
+  it("Step 71 interval: partial batch — invalid trip_count dp rejected, valid dp accepted", async () => {
+    capturedInputs = [];
+    const payload = makeTripCountPayload([
+      // rejected: missing startTimeUnixNano
+      {
+        timeUnixNano: END_NANO,
+        asInt: "2",
+        attributes: VALID_DEP_ATTR,
+      },
+      // accepted: valid interval
+      {
+        startTimeUnixNano: START_NANO,
+        timeUnixNano: END_NANO,
+        asInt: "7",
+        attributes: VALID_DEP_ATTR,
+      },
+    ]);
+
+    const res = await requestOtlp(server, `/api/v1/telemetry/sources/${SOURCE_A}/ingest`, {
+      headers: { authorization: "Bearer valid-token", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(res.status, 200);
+    const body = res.body as OtlpExportMetricsServiceResponse;
+    assert.equal(body.partialSuccess?.rejectedDataPoints, 1);
+    assert.equal(capturedInputs[0]?.observations.length, 1);
+    assert.equal(capturedInputs[0]!.observations[0]!.value, "7");
+  });
 });

@@ -1,4 +1,6 @@
 import {
+  FLUXORA_CIRCUIT_BREAKER_TRIP_COUNT_METRIC,
+  FLUXORA_DEPENDENCY_SERVICE_ATTR,
   TELEMETRY_INGEST_MAX_OBSERVATIONS,
   TELEMETRY_INGEST_MAX_RESOURCES,
   type NormalizedTelemetryObservation,
@@ -128,6 +130,78 @@ function normalizeMetricName(raw: unknown): string | null {
     return null;
   }
   return trimmed;
+}
+
+function normalizeMetricUnit(
+  raw: unknown,
+): { ok: true; unit?: string } | { ok: false } {
+  if (raw === undefined || raw === null) {
+    return { ok: true };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false };
+  }
+  if (raw === "") {
+    return { ok: true };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 64) {
+    return { ok: false };
+  }
+  return { ok: true, unit: trimmed };
+}
+
+function extractDependencyServiceAttribute(
+  dp: Record<string, unknown>,
+):
+  | { ok: true; dependencyServiceName?: string }
+  | { ok: false; code: string; message: string } {
+  const attributes = dp["attributes"];
+  if (attributes === undefined || attributes === null) {
+    return { ok: true };
+  }
+  if (!Array.isArray(attributes)) {
+    return {
+      ok: false,
+      code: "invalid_data_point_attributes",
+      message: "Metric data point 'attributes' must be an array.",
+    };
+  }
+
+  let seenValue: string | undefined;
+  for (const attr of attributes) {
+    if (!isRecord(attr) || attr["key"] !== FLUXORA_DEPENDENCY_SERVICE_ATTR) {
+      continue;
+    }
+    const val = attr["value"];
+    if (!isRecord(val) || typeof val["stringValue"] !== "string") {
+      return {
+        ok: false,
+        code: "invalid_dependency_service_attribute",
+        message: `'${FLUXORA_DEPENDENCY_SERVICE_ATTR}' must be a non-empty stringValue up to 255 characters.`,
+      };
+    }
+    const trimmed = val["stringValue"].trim();
+    if (trimmed.length === 0 || trimmed.length > 255) {
+      return {
+        ok: false,
+        code: "invalid_dependency_service_attribute",
+        message: `'${FLUXORA_DEPENDENCY_SERVICE_ATTR}' must be a non-empty stringValue up to 255 characters.`,
+      };
+    }
+    if (seenValue !== undefined && seenValue !== trimmed) {
+      return {
+        ok: false,
+        code: "conflicting_dependency_service_attribute",
+        message: `Metric data point contains conflicting '${FLUXORA_DEPENDENCY_SERVICE_ATTR}' attributes.`,
+      };
+    }
+    seenValue = trimmed;
+  }
+
+  return seenValue !== undefined
+    ? { ok: true, dependencyServiceName: seenValue }
+    : { ok: true };
 }
 
 function extractNumericDataPointValue(dp: Record<string, unknown>): string | null {
@@ -573,6 +647,20 @@ export function parseOtlpIngestBody(body: unknown): ParsedOtlpIngestBatch {
           continue;
         }
 
+        const unitResult = normalizeMetricUnit(metric["unit"]);
+        if (!unitResult.ok) {
+          rejectedCount += countDataPointsInMetric(metric);
+          errors.push({
+            signalType: "metric",
+            resourceIndex: rIdx,
+            itemIndex: currentIdx,
+            code: "invalid_metric_unit",
+            message: "Metric unit must be a non-empty string up to 64 characters.",
+          });
+          continue;
+        }
+        const metricUnit = unitResult.unit;
+
         const gauge = isRecord(metric["gauge"]) ? metric["gauge"] : undefined;
         const sum = isRecord(metric["sum"]) ? metric["sum"] : undefined;
 
@@ -586,6 +674,18 @@ export function parseOtlpIngestBody(body: unknown): ParsedOtlpIngestBatch {
                 itemIndex: currentIdx,
                 code: "invalid_data_point",
                 message: "Metric data point must be an object.",
+              });
+              continue;
+            }
+            const depAttr = extractDependencyServiceAttribute(dp);
+            if (!depAttr.ok) {
+              rejectedCount += 1;
+              errors.push({
+                signalType: "metric",
+                resourceIndex: rIdx,
+                itemIndex: currentIdx,
+                code: depAttr.code,
+                message: depAttr.message,
               });
               continue;
             }
@@ -617,7 +717,11 @@ export function parseOtlpIngestBody(body: unknown): ParsedOtlpIngestBatch {
             }
             pushObservation({
               serviceName,
+              ...(depAttr.dependencyServiceName !== undefined
+                ? { dependencyServiceName: depAttr.dependencyServiceName }
+                : {}),
               metricName,
+              ...(metricUnit !== undefined ? { metricUnit } : {}),
               value,
               observedAt: unixNanoToDate(timeNano),
               signalType: "metric",
@@ -670,20 +774,103 @@ export function parseOtlpIngestBody(body: unknown): ParsedOtlpIngestBatch {
               });
               continue;
             }
-            const timeNano =
-              parseUnixNanoToBigInt(dp["timeUnixNano"]) ??
-              parseUnixNanoToBigInt(dp["startTimeUnixNano"]);
-            if (timeNano === null) {
+            const depAttr = extractDependencyServiceAttribute(dp);
+            if (!depAttr.ok) {
+              rejectedCount += 1;
+              errors.push({
+                signalType: "metric",
+                resourceIndex: rIdx,
+                itemIndex: currentIdx,
+                code: depAttr.code,
+                message: depAttr.message,
+              });
+              continue;
+            }
+            const rawStart = dp["startTimeUnixNano"];
+            const startNano =
+              rawStart !== undefined && rawStart !== null
+                ? parseUnixNanoToBigInt(rawStart)
+                : null;
+            if (rawStart !== undefined && rawStart !== null && startNano === null) {
               rejectedCount += 1;
               errors.push({
                 signalType: "metric",
                 resourceIndex: rIdx,
                 itemIndex: currentIdx,
                 code: "invalid_timestamp",
-                message: "Metric data point has missing or invalid timeUnixNano.",
+                message: "Metric data point has invalid startTimeUnixNano.",
               });
               continue;
             }
+            const endNano = parseUnixNanoToBigInt(dp["timeUnixNano"]);
+            // For fluxora.circuit_breaker.trip_count sum data points, both
+            // startTimeUnixNano and timeUnixNano are required; no fallback is
+            // permitted so that interval boundaries are always deterministic.
+            if (metricName === FLUXORA_CIRCUIT_BREAKER_TRIP_COUNT_METRIC) {
+              if (startNano === null) {
+                rejectedCount += 1;
+                errors.push({
+                  signalType: "metric",
+                  resourceIndex: rIdx,
+                  itemIndex: currentIdx,
+                  code: "invalid_timestamp",
+                  message:
+                    "fluxora.circuit_breaker.trip_count data point requires startTimeUnixNano.",
+                });
+                continue;
+              }
+              if (endNano === null) {
+                rejectedCount += 1;
+                errors.push({
+                  signalType: "metric",
+                  resourceIndex: rIdx,
+                  itemIndex: currentIdx,
+                  code: "invalid_timestamp",
+                  message:
+                    "fluxora.circuit_breaker.trip_count data point requires timeUnixNano.",
+                });
+                continue;
+              }
+              if (endNano < startNano) {
+                rejectedCount += 1;
+                errors.push({
+                  signalType: "metric",
+                  resourceIndex: rIdx,
+                  itemIndex: currentIdx,
+                  code: "invalid_timestamp",
+                  message:
+                    "fluxora.circuit_breaker.trip_count data point timeUnixNano must be >= startTimeUnixNano.",
+                });
+                continue;
+              }
+            } else {
+              const timeNano = endNano ?? startNano;
+              if (timeNano === null) {
+                rejectedCount += 1;
+                errors.push({
+                  signalType: "metric",
+                  resourceIndex: rIdx,
+                  itemIndex: currentIdx,
+                  code: "invalid_timestamp",
+                  message: "Metric data point has missing or invalid timeUnixNano.",
+                });
+                continue;
+              }
+              if (startNano !== null && endNano !== null && endNano < startNano) {
+                rejectedCount += 1;
+                errors.push({
+                  signalType: "metric",
+                  resourceIndex: rIdx,
+                  itemIndex: currentIdx,
+                  code: "invalid_timestamp",
+                  message: "Metric data point timeUnixNano must be >= startTimeUnixNano.",
+                });
+                continue;
+              }
+            }
+            // For trip_count we have already verified both are non-null above.
+            // For other metrics, timeNano = endNano ?? startNano (at least one present).
+            const timeNano = endNano ?? startNano ?? 0n;
             const value = extractNumericDataPointValue(dp);
             if (value === null) {
               rejectedCount += 1;
@@ -698,13 +885,19 @@ export function parseOtlpIngestBody(body: unknown): ParsedOtlpIngestBatch {
             }
             pushObservation({
               serviceName,
+              ...(depAttr.dependencyServiceName !== undefined
+                ? { dependencyServiceName: depAttr.dependencyServiceName }
+                : {}),
               metricName,
+              ...(metricUnit !== undefined ? { metricUnit } : {}),
               value,
               observedAt: unixNanoToDate(timeNano),
               signalType: "metric",
               metricKind: "sum",
               aggregationTemporality: temporality,
               isMonotonic,
+              ...(startNano !== null ? { startTime: unixNanoToDate(startNano) } : {}),
+              ...(endNano !== null ? { endTime: unixNanoToDate(endNano) } : {}),
             });
           }
           continue;

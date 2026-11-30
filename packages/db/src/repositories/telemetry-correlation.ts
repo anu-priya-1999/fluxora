@@ -96,6 +96,8 @@ interface ObservationInsertRow {
   observed_at: Date;
   created_at: Date;
   service_name: string | null;
+  dependency_service_name: string | null;
+  metric_unit: string | null;
   signal_type: string | null;
   metric_kind: string | null;
   aggregation_temporality: string | null;
@@ -288,6 +290,22 @@ function assertValidObservation(obs: NormalizedTelemetryObservation): void {
   if (obs.startTime !== undefined && obs.endTime !== undefined && obs.endTime < obs.startTime) {
     throw new TelemetryValidationError("Observation endTime must be >= startTime.");
   }
+  if (obs.dependencyServiceName !== undefined) {
+    const trimmedDep = obs.dependencyServiceName.trim();
+    if (trimmedDep.length === 0 || trimmedDep.length > 255) {
+      throw new TelemetryValidationError(
+        "Observation dependencyServiceName must be a non-empty string up to 255 characters.",
+      );
+    }
+  }
+  if (obs.metricUnit !== undefined) {
+    const trimmedUnit = obs.metricUnit.trim();
+    if (trimmedUnit.length === 0 || trimmedUnit.length > 64) {
+      throw new TelemetryValidationError(
+        "Observation metricUnit must be a non-empty string up to 64 characters.",
+      );
+    }
+  }
 }
 
 /**
@@ -466,6 +484,8 @@ export async function ingestTelemetryObservations(
     const values: string[] = [];
     const observedAts: string[] = [];
     const serviceNames: string[] = [];
+    const dependencyServiceNames: (string | null)[] = [];
+    const metricUnits: (string | null)[] = [];
     const signalTypes: TelemetrySignalType[] = [];
     const metricKinds: (TelemetryMetricKind | null)[] = [];
     const aggregationTemporalities: (TelemetryAggregationTemporality | null)[] = [];
@@ -489,6 +509,14 @@ export async function ingestTelemetryObservations(
       values.push(obs.value.trim());
       observedAts.push(obs.observedAt.toISOString());
       serviceNames.push(trimmedService);
+      dependencyServiceNames.push(
+        obs.dependencyServiceName !== undefined
+          ? obs.dependencyServiceName.trim()
+          : null,
+      );
+      metricUnits.push(
+        obs.metricUnit !== undefined ? obs.metricUnit.trim() : null,
+      );
       signalTypes.push(obs.signalType);
       metricKinds.push(obs.metricKind ?? null);
       aggregationTemporalities.push(obs.aggregationTemporality ?? null);
@@ -512,6 +540,8 @@ export async function ingestTelemetryObservations(
          value,
          observed_at,
          service_name,
+         dependency_service_name,
+         metric_unit,
          signal_type,
          metric_kind,
          aggregation_temporality,
@@ -533,6 +563,8 @@ export async function ingestTelemetryObservations(
          t.value,
          t.observed_at,
          t.service_name,
+         t.dependency_service_name,
+         t.metric_unit,
          t.signal_type,
          t.metric_kind,
          t.aggregation_temporality,
@@ -556,15 +588,17 @@ export async function ingestTelemetryObservations(
          $8::text[],
          $9::text[],
          $10::text[],
-         $11::boolean[],
+         $11::text[],
          $12::text[],
-         $13::text[],
+         $13::boolean[],
          $14::text[],
          $15::text[],
          $16::text[],
          $17::text[],
-         $18::timestamptz[],
-         $19::timestamptz[]
+         $18::text[],
+         $19::text[],
+         $20::timestamptz[],
+         $21::timestamptz[]
        ) AS t(
          telemetry_source_id,
          repository_id,
@@ -573,6 +607,8 @@ export async function ingestTelemetryObservations(
          value,
          observed_at,
          service_name,
+         dependency_service_name,
+         metric_unit,
          signal_type,
          metric_kind,
          aggregation_temporality,
@@ -596,6 +632,8 @@ export async function ingestTelemetryObservations(
          observed_at,
          created_at,
          service_name,
+         dependency_service_name,
+         metric_unit,
          signal_type,
          metric_kind,
          aggregation_temporality,
@@ -616,6 +654,8 @@ export async function ingestTelemetryObservations(
         values,
         observedAts,
         serviceNames,
+        dependencyServiceNames,
+        metricUnits,
         signalTypes,
         metricKinds,
         aggregationTemporalities,
@@ -641,6 +681,8 @@ export async function ingestTelemetryObservations(
       observedAt: row.observed_at,
       createdAt: row.created_at,
       serviceName: row.service_name,
+      dependencyServiceName: row.dependency_service_name,
+      metricUnit: row.metric_unit,
       signalType: row.signal_type as TelemetrySignalType | null,
       metricKind: row.metric_kind as TelemetryMetricKind | null,
       aggregationTemporality: row.aggregation_temporality as TelemetryAggregationTemporality | null,

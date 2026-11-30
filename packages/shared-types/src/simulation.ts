@@ -385,6 +385,75 @@ export interface SimulationGraphSnapshot {
 
 export const RUNTIME_SIMULATION_POLICY_VERSION = "runtime-simulation-v1" as const;
 
+export const RUNTIME_OVERRIDE_POLICY_VERSION =
+  "runtime-circuit-breaker-override-v1" as const;
+
+export const CircuitBreakerOverrideStatuses = [
+  "applied",
+  "corroborated",
+  "conflict",
+  "rejected",
+] as const;
+
+export type CircuitBreakerOverrideStatus =
+  (typeof CircuitBreakerOverrideStatuses)[number];
+
+export const CircuitBreakerOverrideReasons = [
+  "applied_runtime_trip_count",
+  "corroborated_static_true",
+  "static_false_conflict",
+  "zero_trip_count",
+  "missing_metrics",
+  "stale_telemetry",
+  "insufficient_samples",
+  "incompatible_unit",
+  "invalid_metric_semantics",
+  "invalid_numeric_value",
+  "invalid_interval",
+  "conflicting_duplicate_interval",
+  "overlapping_intervals",
+  "inactive_telemetry_source",
+  "low_mapping_confidence",
+  "ambiguous_caller_mapping",
+  "unmatched_caller_mapping",
+  "ambiguous_dependency_mapping",
+  "unmatched_dependency_mapping",
+  "missing_static_edge",
+  "ambiguous_static_edge",
+  "non_synchronous_edge",
+] as const;
+
+export type CircuitBreakerOverrideReason =
+  (typeof CircuitBreakerOverrideReasons)[number];
+
+export interface RuntimeCircuitBreakerEvaluation {
+  readonly edgeId: string | null;
+  readonly callerNodeId: string | null;
+  readonly dependencyNodeId: string | null;
+  readonly callerServiceName: string | null;
+  readonly dependencyServiceName: string | null;
+  readonly metricName: string;
+  readonly metricUnit: string | null;
+  readonly status: CircuitBreakerOverrideStatus;
+  readonly reason: CircuitBreakerOverrideReason;
+  readonly observedTripCount: number | null;
+  readonly sampleCount: number;
+  readonly telemetrySourceId: string | null;
+  readonly callerMappingConfidence: number | null;
+  readonly dependencyMappingConfidence: number | null;
+  readonly windowStart: string;
+  readonly windowEnd: string;
+  readonly latestObservedAt: string | null;
+  readonly supportingObservationIds: readonly string[];
+  readonly supportingEvidenceIds: readonly string[];
+}
+
+export interface RuntimeEdgeOverrideOverlay {
+  readonly edgeId: string;
+  readonly hasCircuitBreakerOverride: true;
+  readonly evaluation: RuntimeCircuitBreakerEvaluation;
+}
+
 export const RuntimeMetricTypes = ["latency", "error_rate"] as const;
 export type RuntimeMetricType = (typeof RuntimeMetricTypes)[number];
 
@@ -432,6 +501,7 @@ export interface RuntimeNodeTelemetrySummary {
 
 export interface RuntimeTelemetrySimulationOptions {
   readonly enabled: boolean;
+  readonly enableRuleOverrides?: boolean | undefined;
   readonly windowMs?: number | undefined;
   readonly maxStalenessMs?: number | undefined;
   readonly minSampleCount?: number | undefined;
@@ -447,6 +517,11 @@ export interface SimulationRuntimeTelemetrySummary {
   readonly window_start: string;
   readonly window_end: string;
   readonly evaluated_nodes: readonly RuntimeNodeTelemetrySummary[];
+  readonly rule_overrides_enabled?: boolean | undefined;
+  readonly override_policy_version?: string | undefined;
+  readonly circuit_breaker_overrides?:
+    | readonly RuntimeCircuitBreakerEvaluation[]
+    | undefined;
 }
 
 /**
@@ -462,6 +537,9 @@ export interface SimulationEngineInput {
   readonly graph: SimulationGraphSnapshot;
   readonly ruleTable?: SimulationRuleTable | undefined;
   readonly runtimeTelemetry?: ReadonlyMap<string, RuntimeNodeTelemetrySummary> | undefined;
+  readonly runtimeEdgeOverrides?:
+    | ReadonlyMap<string, RuntimeEdgeOverrideOverlay>
+    | undefined;
   readonly runtimeTelemetryThresholds?: {
     readonly latencyThresholdMs?: number | undefined;
     readonly errorRateThreshold?: number | undefined;
@@ -537,6 +615,7 @@ export interface RunScenarioRequest {
   readonly use_runtime_telemetry?: boolean | undefined;
   readonly runtime_telemetry?: {
     readonly enabled?: boolean | undefined;
+    readonly enable_rule_overrides?: boolean | undefined;
     readonly window_ms?: number | undefined;
     readonly max_staleness_ms?: number | undefined;
     readonly min_sample_count?: number | undefined;

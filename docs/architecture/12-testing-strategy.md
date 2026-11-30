@@ -34,6 +34,7 @@ Primary E2E path, run against a real (test) GitHub repo in a staging environment
 
 ```
 - `packages/db/src/repositories/runtime-enrichment.test.ts`: Unit, PostgreSQL migration/FK, RLS (`fluxora_rls_test` `NOBYPASSRLS`), concurrency, and `EvidenceWriter` immutability tests for Step 69.
+- `packages/db/src/repositories/simulation-circuit-breaker.test.ts`: Unit, correlation/deduplication, simulation override, Migration 0032, RLS (`fluxora_rls_test`), `EvidenceWriter` provenance, and concurrency tests for Step 71.
 - `apps/api/src/http/graph-query-enrichment.test.ts`: `POST /api/v1/graph/query` runtime enrichment contract tests.
 - `apps/workers/src/telemetry/enrich-handler.test.ts`: `telemetry.enrich` worker handler tests.
 Connect repo → wait for analysis.completed → assert graph node/edge counts within expected range
@@ -42,6 +43,7 @@ Connect repo → wait for analysis.completed → assert graph node/edge counts w
   → assert AI explanation is generated and its evidence_ids are a subset of the impact analysis's evidence
 ```
 - `packages/db/src/repositories/runtime-enrichment.test.ts`: Unit, PostgreSQL migration/FK, RLS (`fluxora_rls_test` `NOBYPASSRLS`), concurrency, and `EvidenceWriter` immutability tests for Step 69.
+- `packages/db/src/repositories/simulation-circuit-breaker.test.ts`: Unit, correlation/deduplication, simulation override, Migration 0032, RLS (`fluxora_rls_test`), `EvidenceWriter` provenance, and concurrency tests for Step 71.
 - `apps/api/src/http/graph-query-enrichment.test.ts`: `POST /api/v1/graph/query` runtime enrichment contract tests.
 - `apps/workers/src/telemetry/enrich-handler.test.ts`: `telemetry.enrich` worker handler tests.
 
@@ -78,6 +80,7 @@ Treated as a distinct, continuously-run test suite — not a manual spot-check.
 
 ```
 - `packages/db/src/repositories/runtime-enrichment.test.ts`: Unit, PostgreSQL migration/FK, RLS (`fluxora_rls_test` `NOBYPASSRLS`), concurrency, and `EvidenceWriter` immutability tests for Step 69.
+- `packages/db/src/repositories/simulation-circuit-breaker.test.ts`: Unit, correlation/deduplication, simulation override, Migration 0032, RLS (`fluxora_rls_test`), `EvidenceWriter` provenance, and concurrency tests for Step 71.
 - `apps/api/src/http/graph-query-enrichment.test.ts`: `POST /api/v1/graph/query` runtime enrichment contract tests.
 - `apps/workers/src/telemetry/enrich-handler.test.ts`: `telemetry.enrich` worker handler tests.mermaid
 flowchart TB
@@ -89,5 +92,6 @@ flowchart TB
     Unit --> Integration --> Contract --> AIEval --> E2E
 ```
 - `packages/db/src/repositories/runtime-enrichment.test.ts`: Unit, PostgreSQL migration/FK, RLS (`fluxora_rls_test` `NOBYPASSRLS`), concurrency, and `EvidenceWriter` immutability tests for Step 69.
+- `packages/db/src/repositories/simulation-circuit-breaker.test.ts`: Unit, correlation/deduplication, simulation override, Migration 0032, RLS (`fluxora_rls_test`), `EvidenceWriter` provenance, and concurrency tests for Step 71.
 - `apps/api/src/http/graph-query-enrichment.test.ts`: `POST /api/v1/graph/query` runtime enrichment contract tests.
 - `apps/workers/src/telemetry/enrich-handler.test.ts`: `telemetry.enrich` worker handler tests.

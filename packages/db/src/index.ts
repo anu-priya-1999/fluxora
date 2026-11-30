@@ -77,6 +77,7 @@ export * from "./repositories/impact-analysis.ts";
 export * from "./repositories/simulation.ts";
 export * from "./repositories/simulation-rules.ts";
 export * from "./repositories/simulation-engine.ts";
+export * from "./repositories/simulation-circuit-breaker.ts";
 export * from "./repositories/simulation-telemetry.ts";
 export * from "./repositories/ai-analysis.ts";
 export * from "./repositories/telemetry.ts";

@@ -14045,3 +14045,24 @@ Global Step 70 implements **opt-in, validated runtime telemetry evidence enrichm
 - **Provenance & Backward-Compatible API (`apps/api/src/http/simulation-request.ts`, `simulation-response.ts`, `simulation.ts`)**:
   - `EvidenceWriter.createSimulationStateEvidence` records `metadata.runtimeTelemetry` (`source: "runtime-observed" | "static-assumption"`, `policyVersion`, `dependencyNodeId`, `nodeEvaluation`, `supportingObservationIds`, `supportingEvidenceIds`) attributed to the dependency node (`edge.targetNodeId`) that informed the causal step, while keeping static `graph_edge` evidence untouched.
   - `POST /api/v1/scenarios/:id/run` accepts optional `use_runtime_telemetry` and `runtime_telemetry` configuration, returning optional `runtime_telemetry` summary on `SimulationResponse` when enabled.
+
+---
+
+## Global Step 71: Runtime Circuit Breaker Signal Correlation & Deterministic Simulation Overrides
+
+### 1. Objective and Architectural Context
+Global Step 71 introduces Fluxora's first **narrowly scoped, opt-in deterministic runtime-driven simulation rule override** (`runtime-circuit-breaker-override-v1`, `ADR-024`), allowing validated per-dependency `fluxora.circuit_breaker.trip_count` observations to inform `calls.circuit_breaker` without mutating static `graph_edges`, `GraphEdge.metadata`, `graph_edge` `Evidence`, or simulation rule confidence.
+
+### 2. Architecture & Decision Highlights (ADR-024)
+- **Canonical Runtime Signal Contract & Migration 0032 (`packages/db/migrations/0032_telemetry_circuit_breaker_identity.sql`)**:
+  - Accepts `fluxora.circuit_breaker.trip_count` only as `signalType = "metric"`, `metricKind = "sum"`, `aggregationTemporality = "delta"`, `isMonotonic = true`, `metricUnit = "1"`, finite non-negative integer value, resource `service.name`, data-point `fluxora.dependency.service`, and valid `startTimeUnixNano` / `timeUnixNano` (`endTime >= startTime`).
+  - Migration 0032 adds `dependency_service_name` (`1..255` trimmed) and `metric_unit` (`1..64` trimmed) to `public.observations` with `CHECK` constraints and partial index `observations_repository_metric_dep_observed_at_idx`.
+- **OTLP Ingestion & Persistence (`apps/api/src/http/telemetry-ingest-request.ts`, `packages/db/src/repositories/telemetry-correlation.ts`)**:
+  - Extracts `metric.unit`, `fluxora.dependency.service`, and `sum` delta intervals while rejecting malformed or duplicate conflicting dependency attributes and invalid intervals, preserving Step 68/70 compatibility.
+- **Deterministic Correlation & Deduplication (`packages/db/src/repositories/simulation-circuit-breaker.ts`)**:
+  - Correlates caller `service.name` (Step 68 `telemetry_correlation` $\ge 0.70$) and `fluxora.dependency.service` (`correlateServiceNameToGraphNodes` $\ge 0.70$) to a unique static synchronous `CALLS` `GraphEdge` in the scenario's `AnalysisRun`.
+  - Deduplicates identical duplicate OTLP intervals, rejects conflicting duplicate intervals (`conflicting_duplicate_interval`), rejects overlapping intervals (`overlapping_intervals`), rejects cumulative counters (`invalid_metric_semantics`), and treats zero trips as inconclusive (`zero_trip_count`).
+- **Opt-In In-Memory Overlay & Provenance (`packages/db/src/repositories/simulation-engine.ts`, `apps/api/src/http/simulation-request.ts`)**:
+  - Requires `runtime_telemetry.enable_rule_overrides: true` (valid only when runtime telemetry is enabled).
+  - Applies an in-memory `hasCircuitBreaker: true` overlay on `calls.circuit_breaker` when static `hasCircuitBreaker` is `"unknown"` and trip count $> 0$ (`applied_runtime_trip_count`), preserves static `true` (`corroborated_static_true`), and never overrides explicit static `false` (`static_false_conflict`).
+  - Records full provenance (`metadata.runtimeTelemetry.runtimeCircuitBreakerOverride`) via `EvidenceWriter.createSimulationStateEvidence` and surfaces `rule_overrides_enabled`, `override_policy_version`, and `circuit_breaker_overrides` on `SimulationResponse.runtime_telemetry`.

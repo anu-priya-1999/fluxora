@@ -5,6 +5,8 @@ import type {
   GraphEdge,
   GraphEdgeType,
   GraphNode,
+  RuntimeCircuitBreakerEvaluation,
+  RuntimeEdgeOverrideOverlay,
   ScenarioFailureType,
   SimulationGraphSnapshot,
 } from "@fluxora/shared-types";
@@ -951,6 +953,194 @@ describe("Step 54: Simulation Engine - Pure Domain Propagation (Tests 1-20)", ()
       (err: Error) =>
         err instanceof SimulationConvergenceError &&
         err.message.includes("Simulation failed to converge within 1 iterations"),
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // Step 71 — simulation-engine override guard safety tests
+  // -------------------------------------------------------------------------
+
+  /**
+   * Builds a minimal RuntimeCircuitBreakerEvaluation stub for overlay tests.
+   * Only the fields needed to construct RuntimeEdgeOverrideOverlay are set.
+   */
+  function makeEvaluation(
+    edgeId: string,
+    status: RuntimeCircuitBreakerEvaluation["status"],
+  ): RuntimeCircuitBreakerEvaluation {
+    return {
+      edgeId,
+      callerNodeId: null,
+      dependencyNodeId: null,
+      callerServiceName: null,
+      dependencyServiceName: null,
+      metricName: "fluxora.circuit_breaker.trip_count",
+      metricUnit: "1",
+      status,
+      reason:
+        status === "applied"
+          ? "applied_runtime_trip_count"
+          : "corroborated_static_true",
+      observedTripCount: status === "applied" ? 3 : null,
+      sampleCount: 1,
+      telemetrySourceId: null,
+      callerMappingConfidence: null,
+      dependencyMappingConfidence: null,
+      windowStart: new Date(0).toISOString(),
+      windowEnd: new Date(60_000).toISOString(),
+      latestObservedAt: null,
+      supportingObservationIds: [],
+      supportingEvidenceIds: [],
+    };
+  }
+
+  it("Step 71 guard: static hasCircuitBreaker:true edge propagates correctly when runtimeEdgeOverrides is undefined", () => {
+    const target = makeNode("node-target", "TargetService", runId);
+    const caller = makeNode("node-caller", "CallerService", runId);
+    const edge = makeEdge("edge-cb", caller.id, target.id, "CALLS", {
+      sync: true,
+      hasCircuitBreaker: true,
+    }, runId);
+
+    const snapshot: SimulationGraphSnapshot = {
+      analysisRunId: runId,
+      nodes: [target, caller],
+      edges: [edge],
+    };
+
+    // No runtimeEdgeOverrides at all
+    const res = runSimulationEngine({
+      scenario: { targetNodeId: target.id, failureType: "unavailable" },
+      graph: snapshot,
+    });
+
+    assert.equal(res.converged, true);
+    assert.equal(res.nodeStates.get(target.id), "failed");
+    assert.equal(res.nodeStates.get(caller.id), "degraded", "circuit-breaker caps at degraded");
+    const callerResult = res.results.find((r) => r.nodeId === caller.id);
+    assert.ok(callerResult, "caller result must exist");
+    assert.equal(callerResult!.ruleApplied, RULE_ID_CALLS_CIRCUIT_BREAKER);
+    // No runtime annotation must have been injected
+    assert.ok(
+      callerResult!.assumptions.every(
+        (a) => !a.startsWith("Runtime circuit-breaker"),
+      ),
+      "no runtime annotation when overrides are absent",
+    );
+  });
+
+  it("Step 71 guard: static hasCircuitBreaker:true edge propagates correctly when runtimeEdgeOverrides is an empty map", () => {
+    const target = makeNode("node-target", "TargetService", runId);
+    const caller = makeNode("node-caller", "CallerService", runId);
+    const edge = makeEdge("edge-cb", caller.id, target.id, "CALLS", {
+      sync: true,
+      hasCircuitBreaker: true,
+    }, runId);
+
+    const snapshot: SimulationGraphSnapshot = {
+      analysisRunId: runId,
+      nodes: [target, caller],
+      edges: [edge],
+    };
+
+    // runtimeEdgeOverrides present but empty — no entry for this edge
+    const res = runSimulationEngine({
+      scenario: { targetNodeId: target.id, failureType: "unavailable" },
+      graph: snapshot,
+      runtimeEdgeOverrides: new Map<string, RuntimeEdgeOverrideOverlay>(),
+    });
+
+    assert.equal(res.converged, true);
+    assert.equal(res.nodeStates.get(caller.id), "degraded", "circuit-breaker caps at degraded");
+    const callerResult = res.results.find((r) => r.nodeId === caller.id);
+    assert.ok(callerResult, "caller result must exist");
+    assert.equal(callerResult!.ruleApplied, RULE_ID_CALLS_CIRCUIT_BREAKER);
+    assert.ok(
+      callerResult!.assumptions.every(
+        (a) => !a.startsWith("Runtime circuit-breaker"),
+      ),
+      "no runtime annotation when override map has no entry for this edge",
+    );
+  });
+
+  it("Step 71 guard: runtime applied override annotates assumption and still caps at degraded", () => {
+    const target = makeNode("node-target", "TargetService", runId);
+    const caller = makeNode("node-caller", "CallerService", runId);
+    const edgeId = "edge-cb-applied";
+    const edge = makeEdge(edgeId, caller.id, target.id, "CALLS", {
+      sync: true,
+      hasCircuitBreaker: "unknown",
+    }, runId);
+
+    const snapshot: SimulationGraphSnapshot = {
+      analysisRunId: runId,
+      nodes: [target, caller],
+      edges: [edge],
+    };
+
+    const evaluation = makeEvaluation(edgeId, "applied");
+    const overlay: RuntimeEdgeOverrideOverlay = {
+      edgeId,
+      hasCircuitBreakerOverride: true,
+      evaluation,
+    };
+
+    const res = runSimulationEngine({
+      scenario: { targetNodeId: target.id, failureType: "unavailable" },
+      graph: snapshot,
+      runtimeEdgeOverrides: new Map([[edgeId, overlay]]),
+    });
+
+    assert.equal(res.converged, true);
+    assert.equal(res.nodeStates.get(caller.id), "degraded");
+    const callerResult = res.results.find((r) => r.nodeId === caller.id);
+    assert.ok(callerResult, "caller result must exist");
+    assert.equal(callerResult!.ruleApplied, RULE_ID_CALLS_CIRCUIT_BREAKER);
+    assert.ok(
+      callerResult!.assumptions.some((a) =>
+        a.includes("Runtime circuit-breaker override"),
+      ),
+      "applied override must inject runtime annotation",
+    );
+  });
+
+  it("Step 71 guard: runtime corroborated override annotates assumption for static hasCircuitBreaker:true", () => {
+    const target = makeNode("node-target", "TargetService", runId);
+    const caller = makeNode("node-caller", "CallerService", runId);
+    const edgeId = "edge-cb-corroborated";
+    const edge = makeEdge(edgeId, caller.id, target.id, "CALLS", {
+      sync: true,
+      hasCircuitBreaker: true,
+    }, runId);
+
+    const snapshot: SimulationGraphSnapshot = {
+      analysisRunId: runId,
+      nodes: [target, caller],
+      edges: [edge],
+    };
+
+    const evaluation = makeEvaluation(edgeId, "corroborated");
+    const overlay: RuntimeEdgeOverrideOverlay = {
+      edgeId,
+      hasCircuitBreakerOverride: true,
+      evaluation,
+    };
+
+    const res = runSimulationEngine({
+      scenario: { targetNodeId: target.id, failureType: "unavailable" },
+      graph: snapshot,
+      runtimeEdgeOverrides: new Map([[edgeId, overlay]]),
+    });
+
+    assert.equal(res.converged, true);
+    assert.equal(res.nodeStates.get(caller.id), "degraded");
+    const callerResult = res.results.find((r) => r.nodeId === caller.id);
+    assert.ok(callerResult);
+    assert.ok(
+      callerResult!.assumptions.some((a) =>
+        a.includes("Runtime circuit-breaker telemetry"),
+      ),
+      "corroborated override must inject telemetry corroboration annotation",
     );
   });
 });
