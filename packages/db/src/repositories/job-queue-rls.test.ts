@@ -175,6 +175,9 @@ async function setupTestRole(pool: pg.Pool): Promise<void> {
   await pool.query(
     `GRANT EXECUTE ON FUNCTION public.fluxora_retry_failed_job(uuid, text, integer, text) TO ${RLS_TEST_ROLE}`,
   );
+  await pool.query(
+    `GRANT EXECUTE ON FUNCTION public.fluxora_renew_job_lease(uuid, text, integer) TO ${RLS_TEST_ROLE}`,
+  );
 
   process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
 }
@@ -394,6 +397,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
           REVOKE ALL ON FUNCTION public.fluxora_complete_job(uuid, text) FROM ${RLS_TEST_ROLE};
           REVOKE ALL ON FUNCTION public.fluxora_fail_job(uuid, text, text) FROM ${RLS_TEST_ROLE};
           REVOKE ALL ON FUNCTION public.fluxora_retry_failed_job(uuid, text, integer, text) FROM ${RLS_TEST_ROLE};
+          REVOKE ALL ON FUNCTION public.fluxora_renew_job_lease(uuid, text, integer) FROM ${RLS_TEST_ROLE};
           REVOKE ALL ON SCHEMA public FROM ${RLS_TEST_ROLE};
         `);
       } catch (err) {
