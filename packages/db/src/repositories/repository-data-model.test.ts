@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeAll, afterAll } from "vitest";
 
-import { closePool, getPool } from "../pool.ts";
 import { loadRootEnvFile } from "../cli/env.ts";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "../testing/test-database.ts";
 import { createOrganization } from "./organization.ts";
 import {
   RepositoryConflictError,
@@ -24,48 +28,11 @@ loadRootEnvFile();
 
 const RLS_TEST_ROLE = "fluxora_rls_test";
 
-const hasDatabase = typeof process.env.DATABASE_URL === "string"
-  && process.env.DATABASE_URL.length > 0;
-
-async function ensureRlsTestRole(pool: ReturnType<typeof getPool>): Promise<void> {
-  await pool.query(`
-    DO $$
-    BEGIN
-      CREATE ROLE fluxora_rls_test
-        NOSUPERUSER
-        NOCREATEDB
-        NOCREATEROLE
-        NOINHERIT
-        NOLOGIN
-        NOBYPASSRLS;
-    EXCEPTION
-      WHEN duplicate_object THEN NULL;
-    END
-    $$;
-  `);
-
-  await pool.query(`GRANT fluxora_rls_test TO CURRENT_USER`);
-  await pool.query(`GRANT USAGE ON SCHEMA public TO fluxora_rls_test`);
-  await pool.query(
-    `GRANT USAGE ON TYPE repository_connection_status TO fluxora_rls_test`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_current_org_id() TO fluxora_rls_test`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_repository_in_current_tenant(uuid) TO fluxora_rls_test`,
-  );
-  await pool.query(
-    `GRANT SELECT ON TABLE organizations TO fluxora_rls_test`,
-  );
-  await pool.query(`
-    GRANT SELECT, INSERT, UPDATE, DELETE
-    ON TABLE repositories, repository_snapshots, commits
-    TO fluxora_rls_test
-  `);
-
-  process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
-}
+const hasDatabase =
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" &&
+    process.env.DATABASE_URL.length > 0);
 
 const SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SHA_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -75,30 +42,45 @@ const CHECKSUM_A = "a".repeat(64);
 const CHECKSUM_B = "b".repeat(64);
 
 describe.skipIf(!hasDatabase)("repository snapshot commit data model", () => {
-  let pool: ReturnType<typeof getPool>;
+  let dbSetup: IsolatedTestDatabaseResult;
+  let pool: IsolatedTestDatabaseResult["pool"];
+  let originalRoleEnv: string | undefined;
   let orgA: Awaited<ReturnType<typeof createOrganization>>;
   let orgB: Awaited<ReturnType<typeof createOrganization>>;
   const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
 
   beforeAll(async () => {
-    pool = getPool();
-    await ensureRlsTestRole(pool);
-    orgA = await createOrganization(pool, {
+    originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+    dbSetup = await setupIsolatedTestDatabase({
+      dbName: "fluxora_test_repo_data_model",
+    });
+    pool = dbSetup.pool;
+    await ensureRlsTestRole(dbSetup.migratorPool, {
+      types: ["public.repository_connection_status"],
+      functions: ["public.fluxora_repository_in_current_tenant(uuid)"],
+      tables: [
+        "public.repositories",
+        "public.repository_snapshots",
+        "public.commits",
+      ],
+    });
+    process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
+    orgA = await createOrganization(dbSetup.migratorPool, {
       name: `fluxora-step11-a-${suffix}`,
     });
-    orgB = await createOrganization(pool, {
+    orgB = await createOrganization(dbSetup.migratorPool, {
       name: `fluxora-step11-b-${suffix}`,
     });
   });
 
   afterAll(async () => {
-    delete process.env.FLUXORA_DATABASE_ROLE;
-    if (pool) {
-      await pool.query(
-        `DELETE FROM organizations WHERE name LIKE $1`,
-        [`fluxora-step11-%-${suffix}`],
-      );
-      await closePool();
+    if (originalRoleEnv === undefined) {
+      delete process.env.FLUXORA_DATABASE_ROLE;
+    } else {
+      process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+    }
+    if (dbSetup) {
+      await dbSetup.teardown();
     }
   });
 

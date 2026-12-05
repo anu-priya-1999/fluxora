@@ -68,6 +68,7 @@ export interface OrchestrateChatQueryOptions {
   readonly maxExecutionTimeMs?: number | undefined;
   readonly maxToolRounds?: number | undefined;
   readonly maxTotalToolCalls?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export type ChatQueryOrchestrationResult =
@@ -149,7 +150,10 @@ export async function orchestrateChatQuery(
     question,
     history,
     sessionId,
+    signal,
   } = options;
+
+  signal?.throwIfAborted();
 
   const pool = deps?.pool ?? getPool();
   const getSubject = deps?.getAIAnalysisBySubject ?? getAIAnalysisBySubject;
@@ -245,6 +249,7 @@ export async function orchestrateChatQuery(
     }
 
     // 2. Ensure pending placeholder
+    signal?.throwIfAborted();
     if (existing && existing.status === "pending") {
       currentRecord = existing;
     } else {
@@ -270,10 +275,12 @@ export async function orchestrateChatQuery(
     }
 
     // 3. Verify trusted repository & analysis run ownership
+    signal?.throwIfAborted();
     const [repo, run] = await Promise.all([
       fetchRepo(pool, organizationId, repositoryId),
       fetchRun(pool, organizationId, analysisRunId),
     ]);
+    signal?.throwIfAborted();
 
     if (!repo || !run) {
       const errorMsg = !repo
@@ -301,6 +308,15 @@ export async function orchestrateChatQuery(
 
     // 4. Build initial provider-independent request
     const abortController = new AbortController();
+    const onCallerAbort = (): void => {
+      abortController.abort(signal?.reason);
+    };
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        signal.throwIfAborted();
+      }
+      signal.addEventListener("abort", onCallerAbort, { once: true });
+    }
     const executionStartMs = Date.now();
     const timeoutId = setTimeout(() => {
       abortController.abort(new Error(`Chat query timed out after ${maxExecutionTimeMs}ms`));
@@ -321,6 +337,7 @@ export async function orchestrateChatQuery(
 
       // 5. Bounded tool-calling loop
       for (let round = 0; round <= maxToolRounds; round++) {
+        signal?.throwIfAborted();
         if (Date.now() - executionStartMs > maxExecutionTimeMs) {
           throw new Error(`Chat query exceeded execution time budget (${maxExecutionTimeMs}ms).`);
         }
@@ -332,6 +349,7 @@ export async function orchestrateChatQuery(
           // On the final round after exhausting tool rounds, omit tools to force a final JSON answer
           tools: isFinalAllowedRound ? undefined : baseRequest.tools,
         });
+        signal?.throwIfAborted();
 
         accumulateGatewayResponse(usage, response);
         latestResponse = response;
@@ -377,6 +395,7 @@ export async function orchestrateChatQuery(
             continue;
           }
 
+          signal?.throwIfAborted();
           totalToolCalls += 1;
           const result = await executeControlledChatTool(
             toolUse.name,
@@ -384,6 +403,7 @@ export async function orchestrateChatQuery(
             toolCtx,
             toolDeps,
           );
+          signal?.throwIfAborted();
 
           toolResultBlocks.push({
             type: "tool_result",
@@ -405,10 +425,12 @@ export async function orchestrateChatQuery(
       }
 
       // 6. Validate final structured output & evidence manifest grounding (with max 1 corrective retry)
+      signal?.throwIfAborted();
       const validationResult = await validateChatQueryWithRetry({
         initialResponseText: latestResponse.text,
         allowedEvidenceIds: toolCtx.allowedEvidenceIds,
         retry: async (retryParams) => {
+          signal?.throwIfAborted();
           const retryRes = await gateway.generate({
             ...baseRequest,
             tools: undefined,
@@ -422,10 +444,12 @@ export async function orchestrateChatQuery(
               },
             ],
           });
+          signal?.throwIfAborted();
           accumulateGatewayResponse(usage, retryRes);
           return retryRes.text;
         },
       });
+      signal?.throwIfAborted();
 
       const totalTokens = usage.inputTokens + usage.outputTokens;
       const modelUsed = usage.lastModel ?? latestResponse.model;
@@ -525,8 +549,15 @@ export async function orchestrateChatQuery(
       };
     } finally {
       clearTimeout(timeoutId);
+      if (signal !== undefined) {
+        signal.removeEventListener("abort", onCallerAbort);
+      }
     }
   } catch (err: unknown) {
+    if (signal?.aborted) {
+      markSpanError(span, err);
+      signal.throwIfAborted();
+    }
     const sanitized = sanitizeErrorMessage(err);
     try {
       currentRecord = await save(pool, {

@@ -14,7 +14,7 @@ import {
   type Job,
 } from "@fluxora/shared-types";
 
-import type { JobHandler } from "../../handlers.ts";
+import type { JobHandler, JobHandlerContext } from "../../handlers.ts";
 import { permanentIngestionError } from "../../ingest/errors.ts";
 import {
   orchestrateChatQuery,
@@ -41,7 +41,9 @@ export function createProductionChatQueryDependencies(): ChatQueryJobDependencie
 export async function processChatQueryJob(
   job: Job,
   deps: ChatQueryJobDependencies,
+  signal?: AbortSignal,
 ): Promise<ChatQueryOrchestrationResult | null> {
+  signal?.throwIfAborted();
   if (Object.keys(job.payload).length === 0) {
     return null;
   }
@@ -67,6 +69,7 @@ export async function processChatQueryJob(
   try {
     let result: ChatQueryOrchestrationResult | null = null;
     try {
+      signal?.throwIfAborted();
       result = await deps.orchestrateChatQuery({
         organizationId: job.organizationId,
         repositoryId: payload.repositoryId,
@@ -75,13 +78,18 @@ export async function processChatQueryJob(
         question: payload.question,
         history: payload.history,
         sessionId: payload.sessionId,
+        ...(signal !== undefined ? { signal } : {}),
       });
     } catch (aiError) {
+      if (signal?.aborted) {
+        signal.throwIfAborted();
+      }
       console.error(
         `[chat-query-handler] AI chat isolation catch: ${aiError instanceof Error ? aiError.message : String(aiError)}`,
       );
     }
 
+    signal?.throwIfAborted();
     markSpanSuccess(span);
     return result;
   } catch (error) {
@@ -95,7 +103,7 @@ export async function processChatQueryJob(
 export function createChatQueryHandler(
   deps: ChatQueryJobDependencies,
 ): JobHandler {
-  return async (job: Job): Promise<void> => {
+  return async (job: Job, context?: JobHandlerContext): Promise<void> => {
     if (job.type !== CHAT_QUERY_JOB_TYPE) {
       throw permanentIngestionError(
         "invalid_payload",
@@ -103,6 +111,7 @@ export function createChatQueryHandler(
       );
     }
 
-    await processChatQueryJob(job, deps);
+    context?.signal.throwIfAborted();
+    await processChatQueryJob(job, deps, context?.signal);
   };
 }

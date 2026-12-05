@@ -77,6 +77,7 @@ export interface EnrichRuntimeGraphInput {
   readonly windowEnd?: Date | undefined;
   readonly maxObservationsPerTrace?: number | undefined;
   readonly maxObservationsPerBatch?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 interface RuntimeEdgeEnrichmentRow {
@@ -463,6 +464,7 @@ export async function enrichRuntimeGraph(
   pool: pg.Pool,
   input: EnrichRuntimeGraphInput,
 ): Promise<RuntimeEnrichmentResult> {
+  input.signal?.throwIfAborted();
   if (!UUID_REGEX.test(input.organizationId)) {
     throw new RuntimeEnrichmentValidationError("Invalid organizationId UUID.");
   }
@@ -488,6 +490,7 @@ export async function enrichRuntimeGraphTx(
   client: pg.PoolClient,
   input: EnrichRuntimeGraphInput,
 ): Promise<RuntimeEnrichmentResult> {
+  input.signal?.throwIfAborted();
   const maxObservationsPerTrace =
     input.maxObservationsPerTrace ?? MAX_OBSERVATIONS_PER_TRACE;
   const maxObservationsPerBatch =
@@ -698,6 +701,7 @@ export async function enrichRuntimeGraphTx(
   };
 
   while (true) {
+    input.signal?.throwIfAborted();
     const traceBatchParams: unknown[] = [...baseWindowParams];
     let cursorSql = "";
     if (lastTraceId !== null) {
@@ -758,6 +762,7 @@ export async function enrichRuntimeGraphTx(
     }
 
     for (const subBatchTraceIds of subBatches) {
+      input.signal?.throwIfAborted();
       const obsParams: unknown[] = [
         ...baseWindowParams,
         subBatchTraceIds,
@@ -862,6 +867,7 @@ export async function enrichRuntimeGraphTx(
   }
 
   // 6. Load existing static CALLS edges for this AnalysisRun
+  input.signal?.throwIfAborted();
   const staticEdgesRes = await client.query<{
     id: string;
     source_node_id: string;
@@ -889,6 +895,7 @@ export async function enrichRuntimeGraphTx(
   }
 
   // 7. Upsert runtime_edge_enrichments and write immutable Evidence
+  input.signal?.throwIfAborted();
   const enrichments: RuntimeEdgeEnrichment[] = [];
   const evidenceInputs: CreateEvidenceInput[] = [];
   let corroboratedCount = 0;

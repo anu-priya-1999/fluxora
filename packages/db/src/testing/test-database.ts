@@ -1,8 +1,9 @@
 import pg from "pg";
 
 import { loadRootEnvFile } from "../cli/env.ts";
+import { getMigratorDatabaseUrl } from "../config.ts";
 import { runMigrations } from "../migrate/runner.ts";
-import { closePool, getPool } from "../pool.ts";
+import { closePool, createPool } from "../pool.ts";
 
 loadRootEnvFile();
 
@@ -102,19 +103,12 @@ export function getScenarioTestDatabaseUrl(desiredDbName = "fluxora_fix4_test"):
     return explicit.trim();
   }
 
-  // Derive from admin or queue database URL
-  const baseAdminUrl =
-    process.env.FLUXORA_CLUSTER_LOCK_DATABASE_URL ??
-    process.env.FLUXORA_QUEUE_TEST_DATABASE_URL ??
-    process.env.DATABASE_URL;
+  // Provisioning and migrations require explicit MIGRATOR_DATABASE_URL (never fall back to runtime DATABASE_URL)
+  const baseMigratorUrl = getMigratorDatabaseUrl({
+    allowDatabaseUrlFallback: false,
+  });
 
-  if (!baseAdminUrl || baseAdminUrl.trim().length === 0) {
-    throw new Error(
-      "Test database isolation error: Neither FLUXORA_SCENARIO_TEST_DATABASE_URL nor a base database URL is configured.",
-    );
-  }
-
-  const parsed = assertApprovedTestHost(baseAdminUrl);
+  const parsed = assertApprovedTestHost(baseMigratorUrl);
   parsed.pathname = `/${desiredDbName}`;
   const derivedUrl = parsed.toString();
   verifyTestDatabaseSafety(derivedUrl, process.env.DATABASE_URL);
@@ -122,24 +116,34 @@ export function getScenarioTestDatabaseUrl(desiredDbName = "fluxora_fix4_test"):
 }
 
 export function getAdminDatabaseUrl(): string {
-  const baseAdminUrl =
-    process.env.FLUXORA_CLUSTER_LOCK_DATABASE_URL ??
-    process.env.FLUXORA_QUEUE_TEST_DATABASE_URL ??
-    process.env.DATABASE_URL;
+  const baseMigratorUrl = getMigratorDatabaseUrl({
+    allowDatabaseUrlFallback: false,
+  });
 
-  if (!baseAdminUrl || baseAdminUrl.trim().length === 0) {
-    throw new Error("Admin database error: No database URL available to connect for administration.");
-  }
-
-  const parsed = assertApprovedTestHost(baseAdminUrl);
+  const parsed = assertApprovedTestHost(baseMigratorUrl);
   parsed.pathname = "/postgres";
   return parsed.toString();
 }
 
+export function deriveRuntimeTestDatabaseUrl(
+  baseRuntimeUrl: string,
+  dbName: string,
+): string {
+  const parsed = assertApprovedTestHost(baseRuntimeUrl);
+  parsed.pathname = `/${dbName}`;
+  const derivedUrl = parsed.toString();
+  verifyTestDatabaseSafety(derivedUrl, process.env.DATABASE_URL);
+  return derivedUrl;
+}
+
 export interface IsolatedTestDatabaseResult {
   pool: pg.Pool;
+  migratorPool: pg.Pool;
   testUrl: string;
+  migratorUrl: string;
   dbName: string;
+  appUrl: string | null;
+  workerUrl: string | null;
   teardown: () => Promise<void>;
 }
 
@@ -156,30 +160,17 @@ export async function setupIsolatedTestDatabase(options?: {
   await adminClient.connect();
 
   try {
-    // Recreate clean disposable test database
+    // Recreate clean disposable test database using migrator credentials only
     await adminClient.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE);`);
     await adminClient.query(`CREATE DATABASE ${dbName};`);
   } finally {
     await adminClient.end().catch(() => {});
   }
 
-  // Point DATABASE_URL and pool to the isolated test database
-  const originalDatabaseUrl = process.env.DATABASE_URL;
-  process.env.DATABASE_URL = testUrl;
-  await closePool();
+  // Use a dedicated migrator pool; never overwrite process.env.DATABASE_URL globally
+  const migratorPool = createPool(testUrl);
 
-  const pool = getPool();
-
-  if (options?.cleanMigrations !== false) {
-    await runMigrations(pool);
-  }
-
-  const teardown = async (): Promise<void> => {
-    await closePool();
-    if (originalDatabaseUrl !== undefined) {
-      process.env.DATABASE_URL = originalDatabaseUrl;
-    }
-
+  const dropDisposableDb = async (): Promise<void> => {
     const cleanupClient = new pg.Client({ connectionString: adminUrl });
     try {
       await cleanupClient.connect();
@@ -191,7 +182,108 @@ export async function setupIsolatedTestDatabase(options?: {
     }
   };
 
-  return { pool, testUrl, dbName, teardown };
+  try {
+    if (options?.cleanMigrations !== false) {
+      await runMigrations(migratorPool);
+    }
+  } catch (err) {
+    await migratorPool.end().catch(() => {});
+    await dropDisposableDb();
+    throw err;
+  }
+
+  const rawAppUrl = process.env.DATABASE_URL?.trim();
+  const appUrl =
+    rawAppUrl && rawAppUrl.length > 0
+      ? deriveRuntimeTestDatabaseUrl(rawAppUrl, dbName)
+      : null;
+
+  const rawWorkerUrl = process.env.WORKER_DATABASE_URL?.trim();
+  const workerUrl =
+    rawWorkerUrl && rawWorkerUrl.length > 0
+      ? deriveRuntimeTestDatabaseUrl(rawWorkerUrl, dbName)
+      : null;
+
+  const teardown = async (): Promise<void> => {
+    await closePool().catch(() => {});
+    await migratorPool.end().catch(() => {});
+    await dropDisposableDb();
+  };
+
+  return {
+    pool: migratorPool,
+    migratorPool,
+    testUrl,
+    migratorUrl: testUrl,
+    dbName,
+    appUrl,
+    workerUrl,
+    teardown,
+  };
+}
+
+export async function ensureRlsTestRole(
+  migratorPool: pg.Pool,
+  options: {
+    tables: readonly string[];
+    selectOnlyTables?: readonly string[];
+    functions?: readonly string[];
+    types?: readonly string[];
+  },
+): Promise<void> {
+  await migratorPool.query(`
+    DO $$
+    BEGIN
+      CREATE ROLE fluxora_rls_test
+        NOSUPERUSER
+        NOCREATEDB
+        NOCREATEROLE
+        NOINHERIT
+        NOLOGIN
+        NOBYPASSRLS;
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+    END
+    $$;
+  `);
+
+  await migratorPool.query(`GRANT fluxora_rls_test TO CURRENT_USER`);
+  await migratorPool.query(`GRANT USAGE ON SCHEMA public TO fluxora_rls_test`);
+
+  for (const typeName of options.types ?? []) {
+    await migratorPool.query(`
+      DO $$
+      BEGIN
+        GRANT USAGE ON TYPE ${typeName} TO fluxora_rls_test;
+      EXCEPTION
+        WHEN undefined_object THEN NULL;
+      END
+      $$;
+    `);
+  }
+
+  const functions = [
+    "public.fluxora_current_org_id()",
+    ...(options.functions ?? []),
+  ];
+  for (const fnSig of functions) {
+    await migratorPool.query(
+      `GRANT EXECUTE ON FUNCTION ${fnSig} TO fluxora_rls_test`,
+    );
+  }
+
+  const selectOnlyTables = options.selectOnlyTables ?? ["public.organizations"];
+  if (selectOnlyTables.length > 0) {
+    await migratorPool.query(
+      `GRANT SELECT ON TABLE ${selectOnlyTables.join(", ")} TO fluxora_rls_test`,
+    );
+  }
+
+  if (options.tables.length > 0) {
+    await migratorPool.query(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ${options.tables.join(", ")} TO fluxora_rls_test`,
+    );
+  }
 }
 
 /**

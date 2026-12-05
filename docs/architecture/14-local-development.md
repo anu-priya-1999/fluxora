@@ -21,6 +21,13 @@ apps:
 
 Single `docker-compose up` + a `make dev` (or `pnpm dev`) target brings up the full stack.
 
+### Database credentials & role provisioning
+
+- `DATABASE_URL` configures the API runtime (`fluxora_app` in hardened setups).
+- `WORKER_DATABASE_URL` configures the worker runtime and lease-heartbeat threads (`fluxora_worker`). Production worker startup fails if `WORKER_DATABASE_URL` is absent; test/benchmark role-switching scenarios can intentionally use `FLUXORA_DATABASE_ROLE=fluxora_worker` in non-production environments without setting it globally in `.env`.
+- `MIGRATOR_DATABASE_URL` configures `db:migrate`, `db:reset`, and the migration phase of `db:seed` (with backwards-compatible fallback to `DATABASE_URL`), while `db:seed` runs ordinary seed writes against `DATABASE_URL`.
+- `fluxora_app` and `fluxora_worker` are administrator-provisioned `LOGIN` roles (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`). Provision them and assign strong passwords via `ALTER ROLE` before running migrations so conditional `GRANT`/`REVOKE` statements apply. Never commit real passwords to `.env.example` or documentation.
+
 ## 14.3 Seed data & fixtures
 
 - A seed script populates a local organization, a test user, and imports one or two of the "golden-fixture" repositories (`12-testing-strategy.md §12.4`) directly from a pre-fetched snapshot committed to the repo (or fetched once and cached), so local development doesn't require live GitHub API access by default.

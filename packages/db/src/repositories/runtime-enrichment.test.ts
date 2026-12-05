@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { afterAll, beforeAll, describe, it } from "vitest";
 
 import { loadRootEnvFile } from "../cli/env.ts";
-import { runMigrations } from "../migrate/runner.ts";
-import { closePool, getPool } from "../pool.ts";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "../testing/test-database.ts";
 import { createCommit } from "./commit.ts";
 import { inspectSourceContent, verifyGraphWritePaths } from "./evidence-lint.ts";
 import { EvidenceIntegrityError, EvidenceWriter } from "./evidence-writer.ts";
@@ -44,46 +47,12 @@ import {
 loadRootEnvFile();
 
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" &&
-  process.env.DATABASE_URL.length > 0;
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" &&
+    process.env.DATABASE_URL.length > 0);
 
 const RLS_TEST_ROLE = "fluxora_rls_test";
-
-async function ensureRlsTestRole(pool: ReturnType<typeof getPool>): Promise<void> {
-  await pool.query(`
-    DO $$
-    BEGIN
-      CREATE ROLE fluxora_rls_test NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOLOGIN NOBYPASSRLS;
-    EXCEPTION WHEN duplicate_object THEN NULL;
-    END $$;
-  `);
-
-  await pool.query(`GRANT fluxora_rls_test TO CURRENT_USER;`);
-  await pool.query(`GRANT USAGE ON SCHEMA public TO fluxora_rls_test;`);
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_current_org_id() TO fluxora_rls_test;`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_repository_in_current_tenant(uuid) TO fluxora_rls_test;`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_snapshot_in_current_tenant(uuid) TO fluxora_rls_test;`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_analysis_run_in_current_tenant(uuid) TO fluxora_rls_test;`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION public.fluxora_pull_request_in_current_tenant(uuid) TO fluxora_rls_test;`,
-  );
-  await pool.query(`GRANT SELECT ON TABLE organizations TO fluxora_rls_test;`);
-  await pool.query(`
-    GRANT SELECT, INSERT, UPDATE, DELETE
-    ON TABLE repositories, repository_snapshots, commits, analysis_runs, graph_nodes, graph_edges, evidence, telemetry_sources, observations, runtime_edge_enrichments, jobs, pull_requests, pull_request_files, impact_analyses
-    TO fluxora_rls_test;
-  `);
-
-  process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
-}
 
 function makeObs(
   overrides: Partial<TraceObservationRow> & {
@@ -422,19 +391,57 @@ describe("Phase 10 Step 69: Pure Span Reconstruction & Confidence Policy", () =>
 describe.skipIf(!hasDatabase)(
   "Phase 10 Step 69: PostgreSQL Runtime Enrichment, Evidence & RLS Integration",
   () => {
-    const pool = getPool();
+    let dbSetup: IsolatedTestDatabaseResult;
+    let pool: IsolatedTestDatabaseResult["pool"];
+    let originalRoleEnv: string | undefined;
 
     beforeAll(async () => {
-      await runMigrations(pool);
-      await ensureRlsTestRole(pool);
+      originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+      dbSetup = await setupIsolatedTestDatabase({
+        dbName: "fluxora_test_runtime_enrichment",
+      });
+      pool = dbSetup.pool;
+      await ensureRlsTestRole(dbSetup.migratorPool, {
+        types: ["public.repository_connection_status"],
+        functions: [
+          "public.fluxora_repository_in_current_tenant(uuid)",
+          "public.fluxora_snapshot_in_current_tenant(uuid)",
+          "public.fluxora_analysis_run_in_current_tenant(uuid)",
+          "public.fluxora_pull_request_in_current_tenant(uuid)",
+        ],
+        tables: [
+          "public.repositories",
+          "public.repository_snapshots",
+          "public.commits",
+          "public.analysis_runs",
+          "public.graph_nodes",
+          "public.graph_edges",
+          "public.evidence",
+          "public.telemetry_sources",
+          "public.observations",
+          "public.runtime_edge_enrichments",
+          "public.jobs",
+          "public.pull_requests",
+          "public.pull_request_files",
+          "public.impact_analyses",
+        ],
+      });
+      process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
     });
 
     afterAll(async () => {
-      await closePool();
+      if (originalRoleEnv === undefined) {
+        delete process.env.FLUXORA_DATABASE_ROLE;
+      } else {
+        process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+      }
+      if (dbSetup) {
+        await dbSetup.teardown();
+      }
     });
 
     async function setupRepoGraph(orgName: string, repoName: string) {
-      const org = await createOrganization(pool, {
+      const org = await createOrganization(dbSetup.migratorPool, {
         name: orgName,
         planTier: "pro",
       });

@@ -53,7 +53,9 @@ export interface PullRequestProcessResult {
 export async function processPullRequestJob(
   job: Job,
   deps: PullRequestProcessorDependencies,
+  signal?: AbortSignal,
 ): Promise<PullRequestProcessResult | null> {
+  signal?.throwIfAborted();
   // Empty payload check (allows dummy jobs in worker unit tests to complete safely)
   if (Object.keys(job.payload).length === 0) {
     return null;
@@ -85,6 +87,7 @@ export async function processPullRequestJob(
   });
 
   try {
+    signal?.throwIfAborted();
     // 1. Resolve repository association
     const repo = await deps.lookup.getRepositoryByGithubRepoId(
       payload.organizationId,
@@ -98,22 +101,31 @@ export async function processPullRequestJob(
       );
     }
 
+    signal?.throwIfAborted();
     // 2. Mint installation token using stored installation
-    const token = await deps.github.mintInstallationToken(payload.installationId);
+    const token = await deps.github.mintInstallationToken(
+      payload.installationId,
+      signal,
+    );
 
+    signal?.throwIfAborted();
     // 3. Fetch current PR metadata and changed files from GitHub
     const ghPr = await deps.github.getPullRequest(
       token,
       payload.repository.fullName,
       payload.pullRequest.number,
+      signal,
     );
 
+    signal?.throwIfAborted();
     const ghFiles = await deps.github.getPullRequestFiles(
       token,
       payload.repository.fullName,
       payload.pullRequest.number,
-      { maxFiles: deps.limits.maxFileCount },
+      { maxFiles: deps.limits.maxFileCount, ...(signal === undefined ? {} : { signal }) },
     );
+
+    signal?.throwIfAborted();
 
     // 4. Prepare PullRequest upsert record
     const prInput: UpsertPullRequestInput = {
@@ -171,6 +183,7 @@ export async function processPullRequestJob(
       };
     });
 
+    signal?.throwIfAborted();
     // 6. Save atomically in database
     const saved = await deps.storage.savePullRequestWithFiles({
       pr: prInput,
@@ -187,6 +200,9 @@ export async function processPullRequestJob(
     return saved;
   } catch (error) {
     markSpanError(span, error);
+    if (signal?.aborted) {
+      signal.throwIfAborted();
+    }
     throw error;
   } finally {
     span.end();

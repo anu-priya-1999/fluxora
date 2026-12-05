@@ -69,6 +69,7 @@ export interface OrchestrateSimulationNarrationOptions {
    * fails structured-output validation after permitted retries (Step 66, defaults to true).
    */
   readonly enableFallback?: boolean | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export type SimulationNarrationOrchestrationResult =
@@ -118,8 +119,9 @@ export async function orchestrateSimulationNarration(
   options: OrchestrateSimulationNarrationOptions,
   deps?: SimulationNarrationOrchestratorDependencies,
 ): Promise<SimulationNarrationOrchestrationResult> {
-  const { organizationId, simulationId } = options;
+  const { organizationId, simulationId, signal } = options;
   const enableFallback = options.enableFallback ?? true;
+  signal?.throwIfAborted();
 
   const pool = deps?.pool ?? getPool();
   const getSubject = deps?.getAIAnalysisBySubject ?? getAIAnalysisBySubject;
@@ -186,6 +188,7 @@ export async function orchestrateSimulationNarration(
     }
 
     // 2. Ensure durable pending placeholder so API and UI discover status immediately
+    signal?.throwIfAborted();
     if (existing && existing.status === "pending") {
       currentRecord = existing;
     } else {
@@ -206,6 +209,7 @@ export async function orchestrateSimulationNarration(
     }
 
     // 3. Load tenant-scoped context and manifest (Step 63)
+    signal?.throwIfAborted();
     let context: Awaited<ReturnType<typeof loadSimulationNarrationContext>>;
     try {
       context = await loadCtx({
@@ -214,6 +218,9 @@ export async function orchestrateSimulationNarration(
         simulationId,
       });
     } catch (contextError) {
+      if (signal?.aborted) {
+        signal.throwIfAborted();
+      }
       const sanitized = sanitizeErrorMessage(contextError);
       try {
         currentRecord = await save(pool, {
@@ -247,7 +254,9 @@ export async function orchestrateSimulationNarration(
     }
 
     // 4. Build provider-independent gateway request
-    const request = buildReq(context);
+    signal?.throwIfAborted();
+    const builtRequest = buildReq(context);
+    const request = signal !== undefined ? { ...builtRequest, signal } : builtRequest;
 
     const persistDeterministicFallback = async (params: {
       triggerReason: FallbackTriggerReason;
@@ -353,8 +362,13 @@ export async function orchestrateSimulationNarration(
     let retryResponse: ModelGatewayResponse | null = null;
 
     try {
+      signal?.throwIfAborted();
       initialResponse = await gateway.generate(request);
+      signal?.throwIfAborted();
     } catch (providerError) {
+      if (signal?.aborted) {
+        signal.throwIfAborted();
+      }
       const sanitized = sanitizeErrorMessage(providerError);
       const fallbackEligibility = enableFallback
         ? classifyGatewayErrorForFallback(providerError)
@@ -417,15 +431,21 @@ export async function orchestrateSimulationNarration(
         initialResponseText: initialResponse.text,
         allowedEvidenceIds: context.allowedEvidenceIds,
         retry: async (params) => {
+          signal?.throwIfAborted();
           const res = await gateway.generate({
             ...request,
             systemInstruction: `${request.systemInstruction ?? ""}\n\n${params.correctiveInstruction}`,
           });
+          signal?.throwIfAborted();
           retryResponse = res;
           return res.text;
         },
       });
+      signal?.throwIfAborted();
     } catch (retryProviderError) {
+      if (signal?.aborted) {
+        signal.throwIfAborted();
+      }
       const sanitized = sanitizeErrorMessage(retryProviderError);
       const fallbackEligibility = enableFallback
         ? classifyGatewayErrorForFallback(retryProviderError)
@@ -595,6 +615,10 @@ export async function orchestrateSimulationNarration(
       errors: validationResult.errors,
     };
   } catch (unexpectedError) {
+    if (signal?.aborted) {
+      markSpanError(span, unexpectedError);
+      signal.throwIfAborted();
+    }
     const sanitized = sanitizeErrorMessage(unexpectedError);
     try {
       currentRecord = await save(pool, {

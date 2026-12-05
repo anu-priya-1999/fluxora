@@ -5,11 +5,10 @@ import {
   createOrganization,
   createEvent,
   getEventById,
-  getPool,
   listEvents,
-  closePool,
 } from "../index.ts";
 import { loadRootEnvFile } from "../cli/env.ts";
+import { setupIsolatedTestDatabase } from "../testing/test-database.ts";
 
 loadRootEnvFile();
 import {
@@ -20,10 +19,13 @@ import {
 } from "@fluxora/shared-types";
 
 test("event outbox: stores events with RLS, idempotency, and LISTEN/NOTIFY", async () => {
-  const pool = getPool();
+  const dbSetup = await setupIsolatedTestDatabase({
+    dbName: "fluxora_test_events",
+  });
+  const pool = dbSetup.pool;
 
   onTestFinished(async () => {
-    await closePool();
+    await dbSetup.teardown();
   });
 
   const orgA = await createOrganization(pool, {

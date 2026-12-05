@@ -10,7 +10,6 @@ import {
   type GraphUpdatedPayload,
 } from "@fluxora/shared-types";
 import {
-  closePool,
   computeGraphDiff,
   createAnalysisRun,
   createOrganization,
@@ -19,15 +18,22 @@ import {
   diffAnalysisRuns,
   EvidenceWriter,
   getEventById,
-  getPool,
   listEvents,
   persistGraphBuild,
-  runMigrations,
 } from "../index.ts";
+import { loadRootEnvFile } from "../cli/env.ts";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "../testing/test-database.ts";
+
+loadRootEnvFile();
 
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" &&
-  process.env.DATABASE_URL.length > 0;
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0);
 
 
 describe("Global Step 32: Graph Diff & Graph Updated Events", () => {
@@ -440,7 +446,9 @@ describe("Global Step 32: Graph Diff & Graph Updated Events", () => {
 
   // Database Integration & RLS Tests
   describe.skipIf(!hasDatabase)("Database Integration & RLS Tests", () => {
-    let pool: ReturnType<typeof getPool>;
+    let dbSetup: IsolatedTestDatabaseResult;
+    let pool: IsolatedTestDatabaseResult["pool"];
+    let originalRoleEnv: string | undefined;
     let orgA: Awaited<ReturnType<typeof createOrganization>>;
     let orgB: Awaited<ReturnType<typeof createOrganization>>;
     let repoA: Awaited<ReturnType<typeof createRepository>>;
@@ -450,11 +458,41 @@ describe("Global Step 32: Graph Diff & Graph Updated Events", () => {
     let run2: Awaited<ReturnType<typeof createAnalysisRun>>;
 
     beforeAll(async () => {
-      pool = getPool();
-      await runMigrations(pool);
+      originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+      dbSetup = await setupIsolatedTestDatabase({
+        dbName: "fluxora_test_graph_diff",
+      });
+      pool = dbSetup.pool;
+      await ensureRlsTestRole(dbSetup.migratorPool, {
+        functions: [
+          "public.fluxora_repository_in_current_tenant(uuid)",
+          "public.fluxora_snapshot_in_current_tenant(uuid)",
+          "public.fluxora_analysis_run_in_current_tenant(uuid)",
+        ],
+        tables: [
+          "public.repositories",
+          "public.repository_snapshots",
+          "public.commits",
+          "public.analysis_runs",
+          "public.graph_nodes",
+          "public.graph_edges",
+          "public.evidence",
+          "public.events",
+        ],
+      });
+      process.env.FLUXORA_DATABASE_ROLE = "fluxora_rls_test";
 
-      orgA = await createOrganization(pool, { name: `org-diff-a-${Date.now()}` });
-      orgB = await createOrganization(pool, { name: `org-diff-b-${Date.now()}` });
+      // Disposable-DB test policy for ON CONFLICT DO UPDATE idempotency under fluxora_rls_test
+      await dbSetup.migratorPool.query(`
+        DROP POLICY IF EXISTS events_tenant_update_test ON public.events;
+        CREATE POLICY events_tenant_update_test ON public.events
+          FOR UPDATE
+          USING (organization_id = public.fluxora_current_org_id())
+          WITH CHECK (organization_id = public.fluxora_current_org_id());
+      `);
+
+      orgA = await createOrganization(dbSetup.migratorPool, { name: `org-diff-a-${Date.now()}` });
+      orgB = await createOrganization(dbSetup.migratorPool, { name: `org-diff-b-${Date.now()}` });
 
       repoA = await createRepository(pool, {
         organizationId: orgA.id,
@@ -499,8 +537,13 @@ describe("Global Step 32: Graph Diff & Graph Updated Events", () => {
     });
 
     afterAll(async () => {
-      if (pool) {
-        await closePool();
+      if (originalRoleEnv === undefined) {
+        delete process.env.FLUXORA_DATABASE_ROLE;
+      } else {
+        process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+      }
+      if (dbSetup) {
+        await dbSetup.teardown();
       }
     });
 

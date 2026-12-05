@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it, beforeAll, afterAll } from "vitest";
 
 import {
-  closePool,
   createAnalysisRun,
   createGraphEdge,
   createGraphNode,
@@ -12,9 +11,13 @@ import {
   createScenario,
   createSimulation,
   executeSimulation,
-  getPool,
   EvidenceWriter,
 } from "@fluxora/db";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "@fluxora/db/testing";
 import { loadRootEnv } from "../../env.ts";
 import {
   loadSimulationNarrationContext,
@@ -25,7 +28,10 @@ import { SimulationNarrationContextError } from "./types.ts";
 
 loadRootEnv();
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0;
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" &&
+    process.env.DATABASE_URL.length > 0);
 
 const ORG_ID = "11111111-1111-4111-8111-111111111111";
 const SIM_ID = "22222222-2222-4222-8222-222222222222";
@@ -199,17 +205,50 @@ describe("Simulation Narration Context Loader (Step 63)", () => {
 });
 
 describe("Simulation Evidence Provenance Integration (Step 63)", () => {
-  let pool: ReturnType<typeof getPool>;
+  let dbSetup: IsolatedTestDatabaseResult;
+  let pool: IsolatedTestDatabaseResult["pool"];
+  let originalRoleEnv: string | undefined;
 
   beforeAll(async () => {
     if (hasDatabase) {
-      pool = getPool();
+      originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+      dbSetup = await setupIsolatedTestDatabase({
+        dbName: "fluxora_test_sim_loader",
+      });
+      pool = dbSetup.pool;
+      await ensureRlsTestRole(dbSetup.migratorPool, {
+        functions: [
+          "public.fluxora_repository_in_current_tenant(uuid)",
+          "public.fluxora_snapshot_in_current_tenant(uuid)",
+          "public.fluxora_analysis_run_in_current_tenant(uuid)",
+          "public.fluxora_scenario_in_current_tenant(uuid)",
+          "public.fluxora_simulation_in_current_tenant(uuid)",
+        ],
+        tables: [
+          "public.repositories",
+          "public.repository_snapshots",
+          "public.commits",
+          "public.analysis_runs",
+          "public.graph_nodes",
+          "public.graph_edges",
+          "public.evidence",
+          "public.scenarios",
+          "public.simulations",
+          "public.simulation_results",
+        ],
+      });
+      process.env.FLUXORA_DATABASE_ROLE = "fluxora_rls_test";
     }
   });
 
   afterAll(async () => {
-    if (hasDatabase) {
-      await closePool();
+    if (originalRoleEnv === undefined) {
+      delete process.env.FLUXORA_DATABASE_ROLE;
+    } else {
+      process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+    }
+    if (dbSetup) {
+      await dbSetup.teardown();
     }
   });
 

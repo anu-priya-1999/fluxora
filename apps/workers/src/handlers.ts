@@ -34,7 +34,14 @@ import {
   createTelemetryEnrichHandler,
 } from "./telemetry/enrich-handler.ts";
 
-export type JobHandler = (job: Job) => Promise<void>;
+export interface JobHandlerContext {
+  readonly signal: AbortSignal;
+}
+
+export type JobHandler = (
+  job: Job,
+  context?: JobHandlerContext,
+) => Promise<void>;
 
 export type JobHandlerRegistry = Readonly<Record<string, JobHandler>>;
 

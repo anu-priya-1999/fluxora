@@ -75,6 +75,7 @@ export interface OrchestrateImpactExplanationOptions {
    * fails structured-output validation after permitted retries (Step 66, defaults to true).
    */
   readonly enableFallback?: boolean | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export type AIExplanationOrchestrationResult =
@@ -125,8 +126,9 @@ export async function orchestrateImpactExplanation(
   options: OrchestrateImpactExplanationOptions,
   deps?: AIExplanationOrchestratorDependencies,
 ): Promise<AIExplanationOrchestrationResult> {
-  const { organizationId, impactAnalysisId } = options;
+  const { organizationId, impactAnalysisId, signal } = options;
   const enableFallback = options.enableFallback ?? true;
+  signal?.throwIfAborted();
 
   const pool = deps?.pool ?? getPool();
   const getSubject = deps?.getAIAnalysisBySubject ?? getAIAnalysisBySubject;
@@ -193,6 +195,7 @@ export async function orchestrateImpactExplanation(
     }
 
     // 2. Ensure durable pending placeholder so API and UI discover status immediately
+    signal?.throwIfAborted();
     if (existing && existing.status === "pending") {
       currentRecord = existing;
     } else {
@@ -214,6 +217,7 @@ export async function orchestrateImpactExplanation(
     }
 
     // 3. Load tenant-scoped context and manifest (Step 60)
+    signal?.throwIfAborted();
     let context: Awaited<ReturnType<typeof loadImpactExplanationContext>>;
     try {
       context = await loadCtx({
@@ -222,6 +226,9 @@ export async function orchestrateImpactExplanation(
         impactAnalysisId,
       });
     } catch (contextError) {
+      if (signal?.aborted) {
+        signal.throwIfAborted();
+      }
       const sanitized = sanitizeErrorMessage(contextError);
       try {
         currentRecord = await save(pool, {
@@ -255,7 +262,8 @@ export async function orchestrateImpactExplanation(
     }
 
     // 4. Build provider-independent gateway request (Step 60)
-    const request = buildReq(context);
+    signal?.throwIfAborted();
+    const request = buildReq(context, signal !== undefined ? { signal } : undefined);
 
     const persistDeterministicFallback = async (params: {
       triggerReason: FallbackTriggerReason;
@@ -354,8 +362,13 @@ export async function orchestrateImpactExplanation(
     let retryResponse: ModelGatewayResponse | null = null;
 
     try {
+      signal?.throwIfAborted();
       initialResponse = await gateway.generate(request);
+      signal?.throwIfAborted();
     } catch (providerError) {
+      if (signal?.aborted) {
+        signal.throwIfAborted();
+      }
       const sanitized = sanitizeErrorMessage(providerError);
       const fallbackEligibility = enableFallback
         ? classifyGatewayErrorForFallback(providerError)
@@ -418,15 +431,21 @@ export async function orchestrateImpactExplanation(
         initialResponseText: initialResponse.text,
         allowedEvidenceIds: context.allowedEvidenceIds,
         retry: async (params) => {
+          signal?.throwIfAborted();
           const res = await gateway.generate({
             ...request,
             systemInstruction: `${request.systemInstruction ?? ""}\n\n${params.correctiveInstruction}`,
           });
+          signal?.throwIfAborted();
           retryResponse = res;
           return res.text;
         },
       });
+      signal?.throwIfAborted();
     } catch (retryProviderError) {
+      if (signal?.aborted) {
+        signal.throwIfAborted();
+      }
       const sanitized = sanitizeErrorMessage(retryProviderError);
       const fallbackEligibility = enableFallback
         ? classifyGatewayErrorForFallback(retryProviderError)
@@ -589,6 +608,10 @@ export async function orchestrateImpactExplanation(
       errors: validationResult.errors,
     };
   } catch (unexpectedError) {
+    if (signal?.aborted) {
+      markSpanError(span, unexpectedError);
+      signal.throwIfAborted();
+    }
     // 10. CRITICAL FAILURE ISOLATION BOUNDARY
     // Unexpected error during orchestration must never invalidate deterministic impact findings.
     const sanitized = sanitizeErrorMessage(unexpectedError);

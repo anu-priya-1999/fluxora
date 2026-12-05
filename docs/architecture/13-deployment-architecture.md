@@ -71,10 +71,16 @@ merge to main
   → automatic rollback on smoke-test failure or elevated error rate (first N minutes post-deploy)
 ```
 
-## 13.5 Database migrations
+## 13.5 Database migrations & runtime identity separation
 
 - Forward-only, additive-first migrations (add nullable column → backfill → make required in a later migration) to avoid deploy-time locking issues on large tables as data grows.
 - Migrations run as a separate CI/CD step before new application code is deployed, with the constraint that application code must remain compatible with both the pre- and post-migration schema during the rollout window (classic expand/contract pattern).
+- **Separate PostgreSQL runtime identities:**
+  - `DATABASE_URL`: API runtime, authenticated as `fluxora_app`.
+  - `WORKER_DATABASE_URL`: worker runtime and lease-heartbeat threads, authenticated as `fluxora_worker`.
+  - `MIGRATOR_DATABASE_URL`: migration and reset operations, authenticated as a suitably provisioned migration administrator (with explicit backwards-compatible fallback to `DATABASE_URL` in CI/test setups where needed).
+- **Administrator-provisioned service roles:** `fluxora_app` and `fluxora_worker` are provisioned out-of-band by a database administrator as `LOGIN` roles with `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`. Ordinary application migrations never create privileged login roles; instead, migrations conditionally `GRANT`/`REVOKE` permissions when `fluxora_app` or `fluxora_worker` exist, so both roles must be provisioned **before** running migrations.
+- **Password management:** Set and rotate role passwords out-of-band using `ALTER ROLE fluxora_app WITH PASSWORD '<secret>'` / `ALTER ROLE fluxora_worker WITH PASSWORD '<secret>'` (generated via a cryptographically random generator and stored in the deployment secrets manager, never committed to source control).
 
 ## 13.6 Secrets & configuration
 

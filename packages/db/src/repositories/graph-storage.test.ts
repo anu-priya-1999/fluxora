@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it, beforeAll, afterAll } from "vitest";
 
 import { loadRootEnvFile } from "../cli/env.ts";
-import { closePool, getPool } from "../pool.ts";
-import { runMigrations } from "../migrate/runner.ts";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "../testing/test-database.ts";
 import { createOrganization } from "./organization.ts";
 import { createRepository } from "./repository.ts";
 import { createRepositorySnapshot } from "./repository-snapshot.ts";
@@ -38,94 +41,14 @@ loadRootEnvFile();
 const RLS_TEST_ROLE = "fluxora_rls_test";
 
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0;
-
-async function ensureRlsTestRole(pool: ReturnType<typeof getPool>): Promise<void> {
-  await pool.query(`
-    DO $$
-    BEGIN
-      CREATE ROLE fluxora_rls_test
-        NOSUPERUSER
-        NOCREATEDB
-        NOCREATEROLE
-        NOINHERIT
-        NOLOGIN
-        NOBYPASSRLS;
-    EXCEPTION
-      WHEN duplicate_object THEN NULL;
-    END
-    $$;
-  `);
-
-  await pool.query(`
-    CREATE OR REPLACE FUNCTION fluxora_snapshot_in_current_tenant(p_snapshot_id uuid)
-    RETURNS boolean
-    LANGUAGE sql
-    STABLE
-    SECURITY DEFINER
-    SET search_path = pg_catalog, public
-    AS $$
-      SELECT EXISTS (
-        SELECT 1
-        FROM repository_snapshots AS rs
-        JOIN repositories AS r ON r.id = rs.repository_id
-        WHERE rs.id = p_snapshot_id
-          AND r.organization_id = fluxora_current_org_id()
-      );
-    $$;
-
-    CREATE OR REPLACE FUNCTION fluxora_analysis_run_in_current_tenant(p_analysis_run_id uuid)
-    RETURNS boolean
-    LANGUAGE sql
-    STABLE
-    SECURITY DEFINER
-    SET search_path = pg_catalog, public
-    AS $$
-      SELECT EXISTS (
-        SELECT 1
-        FROM analysis_runs AS ar
-        JOIN repository_snapshots AS rs ON rs.id = ar.snapshot_id
-        JOIN repositories AS r ON r.id = rs.repository_id
-        WHERE ar.id = p_analysis_run_id
-          AND r.organization_id = fluxora_current_org_id()
-      );
-    $$;
-
-    DROP POLICY IF EXISTS analysis_runs_tenant_select ON analysis_runs;
-    CREATE POLICY analysis_runs_tenant_select ON analysis_runs
-      FOR SELECT
-      USING (fluxora_snapshot_in_current_tenant(snapshot_id));
-
-    DROP POLICY IF EXISTS analysis_runs_tenant_update ON analysis_runs;
-    CREATE POLICY analysis_runs_tenant_update ON analysis_runs
-      FOR UPDATE
-      USING (fluxora_snapshot_in_current_tenant(snapshot_id))
-      WITH CHECK (fluxora_snapshot_in_current_tenant(snapshot_id));
-
-    DROP POLICY IF EXISTS analysis_runs_tenant_delete ON analysis_runs;
-    CREATE POLICY analysis_runs_tenant_delete ON analysis_runs
-      FOR DELETE
-      USING (fluxora_snapshot_in_current_tenant(snapshot_id));
-  `);
-
-  await pool.query(`GRANT fluxora_rls_test TO CURRENT_USER`);
-  await pool.query(`GRANT USAGE ON SCHEMA public TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_current_org_id() TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_repository_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_snapshot_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_analysis_run_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT SELECT ON TABLE organizations TO fluxora_rls_test`);
-  await pool.query(`
-    GRANT SELECT, INSERT, UPDATE, DELETE
-    ON TABLE repositories, repository_snapshots, commits, analysis_runs, graph_nodes, graph_edges, evidence
-    TO fluxora_rls_test
-  `);
-
-  process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
-}
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0);
 
 describe.skipIf(!hasDatabase)("Step 27: Graph Storage — GraphNode, GraphEdge, Evidence persistence & RLS", () => {
-  let pool: ReturnType<typeof getPool>;
+  let dbSetup: IsolatedTestDatabaseResult;
+  let pool: IsolatedTestDatabaseResult["pool"];
+  let originalRoleEnv: string | undefined;
   let orgA: Awaited<ReturnType<typeof createOrganization>>;
   let orgB: Awaited<ReturnType<typeof createOrganization>>;
   let repoA: Awaited<ReturnType<typeof createRepository>>;
@@ -135,14 +58,34 @@ describe.skipIf(!hasDatabase)("Step 27: Graph Storage — GraphNode, GraphEdge, 
   const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
 
   beforeAll(async () => {
-    pool = getPool();
-    await runMigrations(pool);
-    await ensureRlsTestRole(pool);
+    originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+    dbSetup = await setupIsolatedTestDatabase({
+      dbName: "fluxora_test_graph_storage_27",
+    });
+    pool = dbSetup.pool;
+    await ensureRlsTestRole(dbSetup.migratorPool, {
+      functions: [
+        "public.fluxora_repository_in_current_tenant(uuid)",
+        "public.fluxora_snapshot_in_current_tenant(uuid)",
+        "public.fluxora_analysis_run_in_current_tenant(uuid)",
+      ],
+      tables: [
+        "public.repositories",
+        "public.repository_snapshots",
+        "public.commits",
+        "public.analysis_runs",
+        "public.graph_nodes",
+        "public.graph_edges",
+        "public.evidence",
+        "public.runtime_edge_enrichments",
+      ],
+    });
+    process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
 
-    orgA = await createOrganization(pool, {
+    orgA = await createOrganization(dbSetup.migratorPool, {
       name: `fluxora-step27-a-${suffix}`,
     });
-    orgB = await createOrganization(pool, {
+    orgB = await createOrganization(dbSetup.migratorPool, {
       name: `fluxora-step27-b-${suffix}`,
     });
 
@@ -184,10 +127,13 @@ describe.skipIf(!hasDatabase)("Step 27: Graph Storage — GraphNode, GraphEdge, 
   });
 
   afterAll(async () => {
-    delete process.env.FLUXORA_DATABASE_ROLE;
-    if (pool) {
-      await pool.query(`DELETE FROM organizations WHERE name LIKE $1`, [`fluxora-step27-%-${suffix}`]);
-      await closePool();
+    if (originalRoleEnv === undefined) {
+      delete process.env.FLUXORA_DATABASE_ROLE;
+    } else {
+      process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+    }
+    if (dbSetup) {
+      await dbSetup.teardown();
     }
   });
 
@@ -545,7 +491,9 @@ describe.skipIf(!hasDatabase)("Step 27: Graph Storage — GraphNode, GraphEdge, 
 });
 
 describe.skipIf(!hasDatabase)("Step 30: Bounded-Depth Recursive-CTE Graph Traversal", () => {
-  let pool: ReturnType<typeof getPool>;
+  let dbSetup: IsolatedTestDatabaseResult;
+  let pool: IsolatedTestDatabaseResult["pool"];
+  let originalRoleEnv: string | undefined;
   let orgA: Awaited<ReturnType<typeof createOrganization>>;
   let orgB: Awaited<ReturnType<typeof createOrganization>>;
   let repoA: Awaited<ReturnType<typeof createRepository>>;
@@ -569,12 +517,32 @@ describe.skipIf(!hasDatabase)("Step 30: Bounded-Depth Recursive-CTE Graph Traver
   const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
 
   beforeAll(async () => {
-    pool = getPool();
-    await runMigrations(pool);
-    await ensureRlsTestRole(pool);
+    originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+    dbSetup = await setupIsolatedTestDatabase({
+      dbName: "fluxora_test_graph_storage_30",
+    });
+    pool = dbSetup.pool;
+    await ensureRlsTestRole(dbSetup.migratorPool, {
+      functions: [
+        "public.fluxora_repository_in_current_tenant(uuid)",
+        "public.fluxora_snapshot_in_current_tenant(uuid)",
+        "public.fluxora_analysis_run_in_current_tenant(uuid)",
+      ],
+      tables: [
+        "public.repositories",
+        "public.repository_snapshots",
+        "public.commits",
+        "public.analysis_runs",
+        "public.graph_nodes",
+        "public.graph_edges",
+        "public.evidence",
+        "public.runtime_edge_enrichments",
+      ],
+    });
+    process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
 
-    orgA = await createOrganization(pool, { name: `fluxora-step30-a-${suffix}` });
-    orgB = await createOrganization(pool, { name: `fluxora-step30-b-${suffix}` });
+    orgA = await createOrganization(dbSetup.migratorPool, { name: `fluxora-step30-a-${suffix}` });
+    orgB = await createOrganization(dbSetup.migratorPool, { name: `fluxora-step30-b-${suffix}` });
 
     repoA = await createRepository(pool, {
       organizationId: orgA.id,
@@ -644,10 +612,13 @@ describe.skipIf(!hasDatabase)("Step 30: Bounded-Depth Recursive-CTE Graph Traver
   });
 
   afterAll(async () => {
-    delete process.env.FLUXORA_DATABASE_ROLE;
-    if (pool) {
-      await pool.query(`DELETE FROM organizations WHERE name LIKE $1`, [`fluxora-step30-%-${suffix}`]);
-      await closePool();
+    if (originalRoleEnv === undefined) {
+      delete process.env.FLUXORA_DATABASE_ROLE;
+    } else {
+      process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+    }
+    if (dbSetup) {
+      await dbSetup.teardown();
     }
   });
 

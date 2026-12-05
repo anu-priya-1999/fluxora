@@ -238,7 +238,7 @@ Broken into phases; each phase's features are further broken into small, sequent
 **Goal:** Everything needed to run this for real, multi-tenant customers at meaningful scale.
 
 **Steps:**
-1. Load-test the analysis pipeline against large real-world repositories (not just the golden fixtures); tune worker sizing and depth/size caps against real data.
+1. [x] Load-test the analysis pipeline against large real-world repositories (not just the golden fixtures); tune worker sizing and depth/size caps against real data. (Global Step 72 — opt-in `bench:analysis` harness, multi-process `JobWorker` concurrency benchmark, `persistGraphBuild` PostgreSQL persistence benchmark with per-workload provenance and RLS/count assertions, boundary/depth/resource-guard validation in `apps/workers/src/benchmarks/`, and production `worker_threads` job lease renewal via Migration `0033` / `ADR-026`, load-tested against `shadcn-ui/taxonomy`, `nestjs/nest`, and `typeorm/typeorm`, documented in `15-scaling-strategy.md`, `ADR-025`, and `ADR-026`; `10,000`-file / `100 MiB` upper-bound execution remains untested.)
 2. Implement the incremental-analysis optimization (`16-cost-model.md §16.3`).
 3. Implement read-replica routing for graph-query traffic (`15-scaling-strategy.md §15.2`).
 4. Full security review pass against `11-security-architecture.md` as a checklist; penetration-test the sandboxed analysis execution path specifically.

@@ -369,8 +369,11 @@ export async function saveImpactAnalysis(
 export async function persistPullRequestImpactAnalysis(
   pool: pg.Pool,
   options: PersistPullRequestImpactAnalysisOptions,
+  signal?: AbortSignal,
 ): Promise<PersistImpactAnalysisResult> {
+  signal?.throwIfAborted();
   const result = await analyzePullRequestImpact(pool, options);
+  signal?.throwIfAborted();
   return saveImpactAnalysis(pool, {
     ...(options.id !== undefined ? { id: options.id } : {}),
     organizationId: options.organizationId,

@@ -12,6 +12,8 @@ import {
   enqueueJob,
   failJob,
   getJobById,
+  JobLeaseLostError,
+  renewJobLease,
   retryFailedJob,
 } from "./job.ts";
 
@@ -495,6 +497,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
   it("verifies queue function ownership, security definer mode, search_path, and lack of PUBLIC grants", async () => {
     const signatures = [
       "public.fluxora_claim_next_job(text, integer)",
+      "public.fluxora_renew_job_lease(uuid, text, integer)",
       "public.fluxora_complete_job(uuid, text)",
       "public.fluxora_fail_job(uuid, text, text)",
       "public.fluxora_retry_failed_job(uuid, text, integer, text)",
@@ -1503,12 +1506,12 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     await assertNoMutations();
 
     // Test rejection for invalid lease_seconds
-    const invalidLeases = [0, -1, -60];
+    const invalidLeases = [0, -1, -60, 901];
     for (const invalidLease of invalidLeases) {
       await assert.rejects(
         () => pool.query(`SELECT * FROM public.fluxora_claim_next_job('valid-worker', $1)`, [invalidLease]),
         (err: Error) => {
-          assert.match(err.message, /p_lease_seconds must be a positive integer/);
+          assert.match(err.message, /p_lease_seconds must be an integer between 1 and 900/);
           return true;
         },
       );
@@ -1518,7 +1521,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     await assert.rejects(
       () => pool.query(`SELECT * FROM public.fluxora_claim_next_job('valid-worker', NULL)`),
       (err: Error) => {
-        assert.match(err.message, /p_lease_seconds must be a positive integer/);
+        assert.match(err.message, /p_lease_seconds must be an integer between 1 and 900/);
         return true;
       },
     );
@@ -2057,5 +2060,76 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     const retriedNull = await retryFailedJob(fixFailNullId!, "worker-rec-fail-null", 10, "transient error", pool);
     assert.equal(retriedNull.configuredMaxAttempts, null, "retryFailedJob must preserve null configuredMaxAttempts");
     assert.equal(retriedNull.maxAttempts, 3);
+  });
+
+  it("renews active leases atomically, blocks wrong/expired renewals, and prevents stealing", async () => {
+    const job = await enqueueJob(
+      {
+        organizationId: orgA.id,
+        type: "repository.ingest",
+        idempotencyKey: `lease-renew-${Date.now()}-${Math.random()}`,
+      },
+      pool,
+    );
+
+    const claimed = await claimNextJob("worker-renew-owner", 2, pool);
+    assert.ok(claimed !== null);
+    assert.equal(claimed.id, job.id);
+    const initialExpiry = claimed.leaseExpiresAt!.getTime();
+
+    // Wrong worker cannot renew
+    await assert.rejects(
+      () => renewJobLease(job.id, "worker-renew-impostor", 30, pool),
+      (err: unknown) => err instanceof JobLeaseLostError,
+    );
+
+    // Owning worker renews lease
+    await new Promise((r) => setTimeout(r, 50));
+    const renewed = await renewJobLease(job.id, "worker-renew-owner", 30, pool);
+    assert.equal(renewed.lockedBy, "worker-renew-owner");
+    assert.equal(renewed.status, "running");
+    assert.ok(renewed.leaseExpiresAt!.getTime() > initialExpiry);
+
+    // Second worker cannot claim while renewed lease is active
+    const stealAttempt = await claimNextJob("worker-renew-thief", 30, pool);
+    assert.equal(stealAttempt, null);
+
+    // Simulate lease expiration in DB
+    await pool.query(
+      `UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1`,
+      [job.id],
+    );
+
+    // Expired lease cannot be resurrected by old worker
+    await assert.rejects(
+      () => renewJobLease(job.id, "worker-renew-owner", 30, pool),
+      (err: unknown) => err instanceof JobLeaseLostError,
+    );
+
+    // Reclaimed by second worker
+    const reclaimed = await claimNextJob("worker-renew-thief", 30, pool);
+    assert.ok(reclaimed !== null);
+    assert.equal(reclaimed.id, job.id);
+    assert.equal(reclaimed.lockedBy, "worker-renew-thief");
+
+    // Old worker cannot renew or complete after reclamation
+    await assert.rejects(
+      () => renewJobLease(job.id, "worker-renew-owner", 30, pool),
+      (err: unknown) => err instanceof JobLeaseLostError,
+    );
+    await assert.rejects(
+      () => completeJob(job.id, "worker-renew-owner", pool),
+      /not owned by the worker or its lease has expired/,
+    );
+
+    // New owner completes cleanly
+    const completed = await completeJob(job.id, "worker-renew-thief", pool);
+    assert.equal(completed.status, "completed");
+
+    // Completed job cannot be renewed
+    await assert.rejects(
+      () => renewJobLease(job.id, "worker-renew-thief", 30, pool),
+      (err: unknown) => err instanceof JobLeaseLostError,
+    );
   });
 });

@@ -1,4 +1,9 @@
 services:
+  # Local PostgreSQL cluster. The `fluxora` user acts as the local migration
+  # administrator (MIGRATOR_DATABASE_URL). Runtime roles `fluxora_app` (API)
+  # and `fluxora_worker` (workers) are administrator-provisioned LOGIN roles
+  # with NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS before running
+  # migrations that conditionally grant them permissions.
   postgres:
     image: postgres:18-alpine
     environment:

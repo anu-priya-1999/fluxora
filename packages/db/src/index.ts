@@ -1,6 +1,17 @@
-export { getDatabaseUrl } from "./config.ts";
+export {
+  getDatabaseUrl,
+  getMigratorDatabaseUrl,
+  getWorkerDatabaseUrl,
+  type DatabaseUrlFallbackOptions,
+} from "./config.ts";
 export { loadRootEnvFile } from "./cli/env.ts";
-export { closePool, getPool } from "./pool.ts";
+export {
+  closePool,
+  configurePool,
+  createPool,
+  getConfiguredPoolUrl,
+  getPool,
+} from "./pool.ts";
 export {
   DATABASE_ROLE_ENV,
   localDatabaseRole,

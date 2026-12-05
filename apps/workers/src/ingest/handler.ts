@@ -12,7 +12,7 @@ import {
   type Job,
 } from "@fluxora/shared-types";
 
-import type { JobHandler } from "../handlers.ts";
+import type { JobHandler, JobHandlerContext } from "../handlers.ts";
 import { createGithubIngestClient } from "../github/client.ts";
 import { loadGithubAppConfig } from "../github/config.ts";
 import { redactForLog } from "../github/redact.ts";
@@ -90,7 +90,7 @@ export function createRepositoryIngestHandler(
 ): JobHandler {
   const removeWorkDir = deps.removeWorkDir ?? removeIngestWorkDir;
 
-  return async (job: Job): Promise<void> => {
+  return async (job: Job, context?: JobHandlerContext): Promise<void> => {
     if (job.type !== REPOSITORY_INGEST_JOB_TYPE) {
       throw permanentIngestionError(
         "invalid_payload",
@@ -98,8 +98,10 @@ export function createRepositoryIngestHandler(
       );
     }
 
-    const result = await ingestRepositoryJob(job, deps);
+    context?.signal.throwIfAborted();
+    const result = await ingestRepositoryJob(job, deps, context?.signal);
     try {
+      context?.signal.throwIfAborted();
       console.info(
         redactForLog(
           `[repository.ingest] completed job=${result.jobId} org=${result.organizationId} repo=${result.repositoryId} ref=${result.ref} commit=${result.commitSha} snapshot=${result.snapshotId} files=${result.fileCount} bytes=${result.sizeBytes}${result.event !== undefined ? ` event=${result.event.id}` : ""}`,

@@ -14,8 +14,11 @@ import {
 } from "@fluxora/shared-types";
 
 import { loadRootEnvFile } from "../cli/env.ts";
-import { runMigrations } from "../migrate/runner.ts";
-import { closePool, getPool } from "../pool.ts";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "../testing/test-database.ts";
 import { withTenant } from "../tenant.ts";
 import { createCommit } from "./commit.ts";
 import { EvidenceWriter } from "./evidence-writer.ts";
@@ -46,45 +49,12 @@ import { ingestTelemetryObservations } from "./telemetry-correlation.ts";
 loadRootEnvFile();
 
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" &&
-  process.env.DATABASE_URL.length > 0;
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" &&
+    process.env.DATABASE_URL.length > 0);
 
 const RLS_TEST_ROLE = "fluxora_rls_test";
-
-async function ensureRlsTestRole(
-  pool: ReturnType<typeof getPool>,
-): Promise<void> {
-  await pool.query(`
-    DO $$
-    BEGIN
-      CREATE ROLE fluxora_rls_test NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOLOGIN NOBYPASSRLS;
-    EXCEPTION WHEN duplicate_object THEN NULL;
-    END $$;
-  `);
-
-  await pool.query(`GRANT fluxora_rls_test TO CURRENT_USER;`);
-  await pool.query(`GRANT USAGE ON SCHEMA public TO fluxora_rls_test;`);
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_current_org_id() TO fluxora_rls_test;`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_repository_in_current_tenant(uuid) TO fluxora_rls_test;`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_snapshot_in_current_tenant(uuid) TO fluxora_rls_test;`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_analysis_run_in_current_tenant(uuid) TO fluxora_rls_test;`,
-  );
-  await pool.query(`GRANT SELECT ON TABLE organizations TO fluxora_rls_test;`);
-  await pool.query(`
-    GRANT SELECT, INSERT, UPDATE, DELETE
-    ON TABLE repositories, repository_snapshots, commits, analysis_runs, graph_nodes, graph_edges, evidence, telemetry_sources, observations, scenarios, simulations, simulation_results, jobs
-    TO fluxora_rls_test;
-  `);
-
-  process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
-}
 
 const NOW = new Date("2026-11-30T12:00:00Z");
 const WINDOW_START = new Date(NOW.getTime() - 24 * 60 * 60 * 1000);
@@ -568,24 +538,61 @@ describe("Phase 10 Step 71: Pure Circuit-Breaker Correlation, Evaluator & Simula
 describe.skipIf(!hasDatabase)(
   "Phase 10 Step 71: PostgreSQL Migration 0032, RLS, Evidence & Concurrency Integration",
   () => {
-    const pool = getPool();
+    let dbSetup: IsolatedTestDatabaseResult;
+    let pool: IsolatedTestDatabaseResult["pool"];
+    let originalRoleEnv: string | undefined;
 
     beforeAll(async () => {
-      await runMigrations(pool);
-      await ensureRlsTestRole(pool);
+      originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+      dbSetup = await setupIsolatedTestDatabase({
+        dbName: "fluxora_test_sim_cb",
+      });
+      pool = dbSetup.pool;
+      await ensureRlsTestRole(dbSetup.migratorPool, {
+        types: ["public.repository_connection_status"],
+        functions: [
+          "public.fluxora_repository_in_current_tenant(uuid)",
+          "public.fluxora_snapshot_in_current_tenant(uuid)",
+          "public.fluxora_analysis_run_in_current_tenant(uuid)",
+          "public.fluxora_scenario_in_current_tenant(uuid)",
+          "public.fluxora_simulation_in_current_tenant(uuid)",
+        ],
+        tables: [
+          "public.repositories",
+          "public.repository_snapshots",
+          "public.commits",
+          "public.analysis_runs",
+          "public.graph_nodes",
+          "public.graph_edges",
+          "public.evidence",
+          "public.telemetry_sources",
+          "public.observations",
+          "public.scenarios",
+          "public.simulations",
+          "public.simulation_results",
+          "public.jobs",
+        ],
+      });
+      process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
     });
 
     afterAll(async () => {
-      delete process.env.FLUXORA_DATABASE_ROLE;
-      await closePool();
+      if (originalRoleEnv === undefined) {
+        delete process.env.FLUXORA_DATABASE_ROLE;
+      } else {
+        process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+      }
+      if (dbSetup) {
+        await dbSetup.teardown();
+      }
     });
 
     it("31-34. persists dependency_service_name/metric_unit, enforces RLS, records override evidence, and preserves Step 70 when disabled", async () => {
       const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-      const orgA = await createOrganization(pool, {
+      const orgA = await createOrganization(dbSetup.migratorPool, {
         name: `Step71 Org A ${suffix}`,
       });
-      const orgB = await createOrganization(pool, {
+      const orgB = await createOrganization(dbSetup.migratorPool, {
         name: `Step71 Org B ${suffix}`,
       });
 

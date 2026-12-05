@@ -55,6 +55,7 @@ const ALL_SYSTEM_SECURITY_DEFINER_FUNCTIONS = [
   "public.fluxora_provision_github_user(bigint, text, text)",
   // Job Queue (Fix 2)
   "public.fluxora_claim_next_job(text, integer)",
+  "public.fluxora_renew_job_lease(uuid, text, integer)",
   "public.fluxora_complete_job(uuid, text)",
   "public.fluxora_fail_job(uuid, text, text)",
   "public.fluxora_retry_failed_job(uuid, text, integer, text)",
@@ -182,8 +183,8 @@ describe("0025 migration file static security analysis", () => {
     assert.equal(AUTH_FUNCTIONS.length, 6);
     assert.equal(TENANT_HELPER_FUNCTIONS.length, 6);
     assert.equal(ALL_HARDENED_0025_FUNCTIONS.length, 12);
-    assert.equal(CALLABLE_SECURITY_DEFINER_FUNCTIONS.length, 19);
-    assert.equal(ALL_SYSTEM_SECURITY_DEFINER_FUNCTIONS.length, 20);
+    assert.equal(CALLABLE_SECURITY_DEFINER_FUNCTIONS.length, 20);
+    assert.equal(ALL_SYSTEM_SECURITY_DEFINER_FUNCTIONS.length, 21);
 
     // 1. Role pre-provisioning requirement and attribute validations
     assert.ok(sql.includes("CREATE ROLE fluxora_auth"));
@@ -3284,8 +3285,8 @@ describe.skipIf(shouldSkip)("Fix 3: PostgreSQL ADMIN OPTION, service-role isolat
 
       assert.equal(
         secdefFunctions.rows.length,
-        20,
-        "Clean install: exactly 20 SECURITY DEFINER functions must exist",
+        21,
+        "Clean install: exactly 21 SECURITY DEFINER functions must exist",
       );
 
       for (const row of secdefFunctions.rows) {

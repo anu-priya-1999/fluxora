@@ -148,7 +148,10 @@ cp .env.example .env
 Ensure your `.env` contains the local development configuration:
 
 ```env
-DATABASE_URL=postgresql://fluxora:fluxora@localhost:5433/fluxora_dev
+# Runtime & migration database identities (never commit real passwords)
+DATABASE_URL=postgresql://fluxora_app:<api-password>@localhost:5433/fluxora_dev
+WORKER_DATABASE_URL=postgresql://fluxora_worker:<worker-password>@localhost:5433/fluxora_dev
+MIGRATOR_DATABASE_URL=postgresql://fluxora:<admin-password>@localhost:5433/fluxora_dev
 NODE_ENV=development
 
 # Clerk Auth
@@ -164,6 +167,8 @@ GITHUB_APP_PRIVATE_KEY=
 GITHUB_APP_SLUG=
 FLUXORA_API_URL=http://127.0.0.1:4000
 ```
+
+> **Database Role Provisioning:** `fluxora_app` (API) and `fluxora_worker` (background workers) are administrator-provisioned `LOGIN` roles (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`). Provision both roles and set strong passwords via `ALTER ROLE ... WITH PASSWORD '...'` (or your cloud secrets manager) **before** running migrations so conditional `GRANT` and `REVOKE` statements take effect. Migrations and resets use `MIGRATOR_DATABASE_URL` (falling back to `DATABASE_URL` only in backwards-compatible CI/local setups).
 
 ### 3. Start Local Services
 

@@ -69,6 +69,7 @@ export async function persistPackagedSnapshot(
   let uploaded = false;
 
   try {
+    input.signal?.throwIfAborted();
     const exists = await input.storage.exists(objectKey);
     if (exists) {
       throw permanentIngestionError(
@@ -78,6 +79,7 @@ export async function persistPackagedSnapshot(
       );
     }
 
+    input.signal?.throwIfAborted();
     const body = await readFile(archivePath);
     if (body.byteLength !== packaged.sizeBytes) {
       throw permanentIngestionError(
@@ -87,6 +89,7 @@ export async function persistPackagedSnapshot(
       );
     }
 
+    input.signal?.throwIfAborted();
     try {
       await input.storage.put(objectKey, body, {
         contentType: "application/gzip",
@@ -105,6 +108,12 @@ export async function persistPackagedSnapshot(
         "object_storage",
         "failed to upload the immutable repository snapshot",
       );
+    }
+
+    if (input.signal?.aborted) {
+      await deleteOrphanObject(input.storage, objectKey);
+      uploaded = false;
+      input.signal.throwIfAborted();
     }
 
     const createInput: CreateRepositorySnapshotInput = {

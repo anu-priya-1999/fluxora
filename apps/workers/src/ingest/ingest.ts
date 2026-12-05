@@ -86,8 +86,9 @@ export async function ingestRepository(input: {
   jobId: string;
   payload: RepositoryIngestJobPayload;
   deps: RepositoryIngestDependencies;
+  signal?: AbortSignal;
 }): Promise<RepositoryIngestResult> {
-  const { organizationId, jobId, payload, deps } = input;
+  const { organizationId, jobId, payload, deps, signal: callerSignal } = input;
   const span = tracer.startSpan("fluxora.ingest.repository", {
     attributes: {
       "fluxora.repository.id": payload.repositoryId,
@@ -102,6 +103,7 @@ export async function ingestRepository(input: {
   const removeWorkDir = deps.removeWorkDir ?? removeIngestWorkDir;
 
   try {
+    callerSignal?.throwIfAborted();
     const repository = await deps.lookup.getRepositoryById(
       organizationId,
       payload.repositoryId,
@@ -114,6 +116,7 @@ export async function ingestRepository(input: {
       );
     }
 
+    callerSignal?.throwIfAborted();
     const installationId =
       await deps.lookup.getGithubInstallationId(organizationId);
     if (installationId === null) {
@@ -124,15 +127,23 @@ export async function ingestRepository(input: {
       );
     }
 
-    const token = await deps.github.mintInstallationToken(installationId);
+    callerSignal?.throwIfAborted();
+    const token = await deps.github.mintInstallationToken(
+      installationId,
+      callerSignal,
+    );
+    callerSignal?.throwIfAborted();
     const repoInfo = await deps.github.getRepository(
       token,
       repository.githubRepoId,
+      callerSignal,
     );
+    callerSignal?.throwIfAborted();
     const commit = await deps.github.resolveCommit(
       token,
       repoInfo.fullName,
       payload.ref,
+      callerSignal,
     );
 
     if (payload.commitSha !== undefined && payload.commitSha !== commit.sha) {
@@ -143,8 +154,14 @@ export async function ingestRepository(input: {
       );
     }
 
+    callerSignal?.throwIfAborted();
     workDir = await createWorkDir();
-    const signal = AbortSignal.timeout(deps.limits.timeoutMs);
+    callerSignal?.throwIfAborted();
+    const timeoutSignal = AbortSignal.timeout(deps.limits.timeoutMs);
+    const signal =
+      callerSignal !== undefined
+        ? AbortSignal.any([timeoutSignal, callerSignal])
+        : timeoutSignal;
     const archive = await deps.github.downloadTarball(
       token,
       repoInfo.fullName,
@@ -152,8 +169,10 @@ export async function ingestRepository(input: {
       deps.limits,
       signal,
     );
+    callerSignal?.throwIfAborted();
     const extracted = await extractTarGz(archive, workDir, deps.limits, signal);
 
+    callerSignal?.throwIfAborted();
     const persisted = await persistPackagedSnapshot({
       organizationId,
       repositoryId: repository.id,
@@ -171,6 +190,7 @@ export async function ingestRepository(input: {
       signal,
     });
 
+    callerSignal?.throwIfAborted();
     await deps.lookup.updateConnectionStatus(
       organizationId,
       repository.id,
@@ -179,6 +199,7 @@ export async function ingestRepository(input: {
 
     let indexedEvent: FluxoraEvent | undefined;
     if (deps.events !== undefined) {
+      callerSignal?.throwIfAborted();
       const eventPayload: RepositoryIndexedPayload = {
         repositoryId: repository.id,
         repository_id: repository.id,
@@ -233,6 +254,11 @@ export async function ingestRepository(input: {
       await removeWorkDir(workDir).catch(() => undefined);
     }
 
+    if (callerSignal?.aborted) {
+      markSpanError(span, error);
+      callerSignal.throwIfAborted();
+    }
+
     if (error instanceof IngestionError) {
       await applyFailureStatus(
         deps.lookup,
@@ -262,7 +288,9 @@ export async function ingestRepository(input: {
 export async function ingestRepositoryJob(
   job: Job,
   deps: RepositoryIngestDependencies,
+  signal?: AbortSignal,
 ): Promise<RepositoryIngestResult> {
+  signal?.throwIfAborted();
   const payload = parseRepositoryIngestJobPayload(job.payload);
   if (payload === null) {
     throw permanentIngestionError(
@@ -276,6 +304,7 @@ export async function ingestRepositoryJob(
     jobId: job.id,
     payload,
     deps,
+    ...(signal === undefined ? {} : { signal }),
   });
 }
 

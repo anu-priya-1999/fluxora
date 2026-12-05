@@ -1,9 +1,10 @@
-import { closePool, getPool } from "../pool.ts";
+import { fileURLToPath } from "node:url";
+
+import { getMigratorDatabaseUrl } from "../config.ts";
 import { runMigrations } from "../migrate/runner.ts";
-import { getDatabaseUrl } from "../config.ts";
+import { closePool, createPool, getPool } from "../pool.ts";
 import { provisionGithubUser } from "../repositories/user.ts";
 import { assertLocalDevelopmentDatabase, loadRootEnvFile } from "./env.ts";
-import { fileURLToPath } from "node:url";
 
 const LOCAL_SEED = {
   githubUserId: 900000001,
@@ -21,16 +22,16 @@ export async function seedLocalData(): Promise<void> {
   console.log(`  email:        ${user.email}`);
 }
 
-async function main(): Promise<void> {
+export async function runSeedCli(): Promise<void> {
   loadRootEnvFile();
 
-  const databaseUrl = getDatabaseUrl();
-  assertLocalDevelopmentDatabase(databaseUrl);
+  const migratorUrl = getMigratorDatabaseUrl();
+  assertLocalDevelopmentDatabase(migratorUrl);
 
-  const pool = getPool();
+  const migratorPool = createPool(migratorUrl);
 
   try {
-    const migrations = await runMigrations(pool);
+    const migrations = await runMigrations(migratorPool);
 
     if (migrations.applied.length > 0) {
       console.log(`Applied ${migrations.applied.length} migration(s).`);
@@ -38,6 +39,7 @@ async function main(): Promise<void> {
 
     await seedLocalData();
   } finally {
+    await migratorPool.end();
     await closePool();
   }
 }
@@ -46,7 +48,7 @@ const currentFile = fileURLToPath(import.meta.url);
 
 if (process.argv[1] === currentFile) {
   // Only run main() if this file is executed directly, not imported
-  main().catch((error: unknown) => {
+  runSeedCli().catch((error: unknown) => {
     console.error(error);
     process.exitCode = 1;
   });

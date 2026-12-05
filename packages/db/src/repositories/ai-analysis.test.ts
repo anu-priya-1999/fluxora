@@ -3,9 +3,12 @@ import crypto from "node:crypto";
 import { describe, it, beforeAll, afterAll } from "vitest";
 
 import { loadRootEnvFile } from "../cli/env.ts";
-import { closePool, getPool } from "../pool.ts";
-import { runMigrations } from "../migrate/runner.ts";
 import { createOrganization } from "./organization.ts";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "../testing/test-database.ts";
 import {
   AIAnalysisValidationError,
   getAIAnalysisById,
@@ -17,7 +20,9 @@ import {
 loadRootEnvFile();
 
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0;
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0);
 
 describe("AIAnalysis Repository & Persistence (Step 62)", () => {
   describe("Input validation (unit tests)", () => {
@@ -124,22 +129,38 @@ describe("AIAnalysis Repository & Persistence (Step 62)", () => {
   });
 
   describe.skipIf(!hasDatabase)("Database integration & RLS", () => {
-    let pool: ReturnType<typeof getPool>;
+    let dbSetup: IsolatedTestDatabaseResult;
+    let pool: IsolatedTestDatabaseResult["pool"];
+    let originalRoleEnv: string | undefined;
     let orgAId: string;
     let orgBId: string;
 
     beforeAll(async () => {
-      pool = getPool();
-      await runMigrations(pool);
+      originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+      dbSetup = await setupIsolatedTestDatabase({
+        dbName: "fluxora_test_ai_analysis",
+      });
+      pool = dbSetup.pool;
+      await ensureRlsTestRole(dbSetup.migratorPool, {
+        tables: ["public.ai_analyses"],
+      });
+      process.env.FLUXORA_DATABASE_ROLE = "fluxora_rls_test";
 
-      const orgA = await createOrganization(pool, { name: `ai-test-org-a-${Date.now()}` });
-      const orgB = await createOrganization(pool, { name: `ai-test-org-b-${Date.now()}` });
+      const orgA = await createOrganization(dbSetup.migratorPool, { name: `ai-test-org-a-${Date.now()}` });
+      const orgB = await createOrganization(dbSetup.migratorPool, { name: `ai-test-org-b-${Date.now()}` });
       orgAId = orgA.id;
       orgBId = orgB.id;
     });
 
     afterAll(async () => {
-      await closePool();
+      if (originalRoleEnv === undefined) {
+        delete process.env.FLUXORA_DATABASE_ROLE;
+      } else {
+        process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+      }
+      if (dbSetup) {
+        await dbSetup.teardown();
+      }
     });
 
     it("creates an initial pending AIAnalysis record", async () => {

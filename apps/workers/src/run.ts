@@ -1,10 +1,18 @@
-import { closePool, getPool } from "@fluxora/db";
+import {
+  closePool,
+  configurePool,
+  getPool,
+  getWorkerDatabaseUrl,
+} from "@fluxora/db";
 
 import { loadRootEnv } from "./env.ts";
 import { createDefaultJobHandlers } from "./handlers.ts";
 import { JobWorker } from "./worker.ts";
 
 loadRootEnv();
+
+const workerDatabaseUrl = getWorkerDatabaseUrl();
+configurePool(workerDatabaseUrl);
 
 const workerId =
   process.env.FLUXORA_WORKER_ID?.trim() ||
@@ -13,6 +21,7 @@ const workerId =
 const worker = new JobWorker({
   workerId,
   handlers: createDefaultJobHandlers(),
+  databaseUrl: workerDatabaseUrl,
 });
 
 await getPool().query("SELECT 1");

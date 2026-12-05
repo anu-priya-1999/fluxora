@@ -9,7 +9,7 @@ import {
   type Job,
 } from "@fluxora/shared-types";
 
-import type { JobHandler } from "../handlers.ts";
+import type { JobHandler, JobHandlerContext } from "../handlers.ts";
 import { permanentIngestionError } from "../ingest/errors.ts";
 import {
   orchestrateSimulationNarration,
@@ -24,6 +24,7 @@ export interface SimulationNarrationDependencies {
     simulationId: string;
     forceRetry?: boolean | undefined;
     maxRetries?: number | undefined;
+    signal?: AbortSignal | undefined;
   }): Promise<SimulationNarrationOrchestrationResult>;
 }
 
@@ -38,7 +39,9 @@ export function createProductionSimulationNarrationDependencies(): SimulationNar
 export async function processSimulationNarrationJob(
   job: Job,
   deps: SimulationNarrationDependencies,
+  signal?: AbortSignal,
 ): Promise<SimulationNarrationOrchestrationResult | null> {
+  signal?.throwIfAborted();
   // Empty payload check (allows dummy jobs in worker unit tests to complete safely)
   if (Object.keys(job.payload).length === 0) {
     return null;
@@ -66,16 +69,22 @@ export async function processSimulationNarrationJob(
     // deterministic simulation into a failure or trigger unexpected job retries.
     let result: SimulationNarrationOrchestrationResult | null = null;
     try {
+      signal?.throwIfAborted();
       result = await deps.orchestrateNarration({
         organizationId: job.organizationId,
         simulationId: payload.simulationId,
+        ...(signal !== undefined ? { signal } : {}),
       });
     } catch (aiError) {
+      if (signal?.aborted) {
+        signal.throwIfAborted();
+      }
       console.error(
         `[simulation-narration-handler] AI narration isolation catch: ${aiError instanceof Error ? aiError.message : String(aiError)}`,
       );
     }
 
+    signal?.throwIfAborted();
     markSpanSuccess(span);
     return result;
   } catch (error) {
@@ -89,7 +98,7 @@ export async function processSimulationNarrationJob(
 export function createSimulationNarrationHandler(
   deps: SimulationNarrationDependencies,
 ): JobHandler {
-  return async (job: Job): Promise<void> => {
+  return async (job: Job, context?: JobHandlerContext): Promise<void> => {
     if (job.type !== SIMULATION_NARRATION_JOB_TYPE) {
       throw permanentIngestionError(
         "invalid_payload",
@@ -97,6 +106,7 @@ export function createSimulationNarrationHandler(
       );
     }
 
-    await processSimulationNarrationJob(job, deps);
+    context?.signal.throwIfAborted();
+    await processSimulationNarrationJob(job, deps, context?.signal);
   };
 }

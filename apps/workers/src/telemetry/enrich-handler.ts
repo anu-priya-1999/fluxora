@@ -8,6 +8,8 @@ import {
 
 import { markSpanError, markSpanSuccess, tracer } from "@fluxora/observability";
 
+import type { JobHandler, JobHandlerContext } from "../handlers.ts";
+
 type DbPool = ReturnType<typeof getPool>;
 
 export interface TelemetryEnrichDependencies {
@@ -51,10 +53,11 @@ function parseTelemetryEnrichPayload(payload: unknown): TelemetryEnrichJobPayloa
 
 export function createTelemetryEnrichHandler(
   deps: TelemetryEnrichDependencies,
-): (job: Job) => Promise<void> {
-  return async (job: Job): Promise<void> => {
+): JobHandler {
+  return async (job: Job, context?: JobHandlerContext): Promise<void> => {
     return tracer.startActiveSpan("fluxora.worker.telemetry_enrich", async (span) => {
       try {
+        context?.signal.throwIfAborted();
         const parsed = parseTelemetryEnrichPayload(job.payload);
         const pool = deps.pool ?? getPool();
         const runEnrich = deps.enrichRuntimeGraph ?? enrichRuntimeGraph;
@@ -65,6 +68,7 @@ export function createTelemetryEnrichHandler(
           ...(parsed.analysisRunId !== undefined
             ? { analysisRunId: parsed.analysisRunId }
             : {}),
+          ...(context?.signal !== undefined ? { signal: context.signal } : {}),
         });
 
         markSpanSuccess(span);

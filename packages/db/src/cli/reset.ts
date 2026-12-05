@@ -1,32 +1,39 @@
-import { closePool, getPool } from "../pool.ts";
-import { getDatabaseUrl } from "../config.ts";
+import { fileURLToPath } from "node:url";
+
+import { getMigratorDatabaseUrl } from "../config.ts";
+import { closePool, createPool } from "../pool.ts";
 import { assertLocalDevelopmentDatabase, loadRootEnvFile } from "./env.ts";
 import { seedLocalData } from "./seed.ts";
 
-async function main(): Promise<void> {
+export async function runResetCli(): Promise<void> {
   loadRootEnvFile();
 
-  const databaseUrl = getDatabaseUrl();
-  assertLocalDevelopmentDatabase(databaseUrl);
+  const migratorUrl = getMigratorDatabaseUrl();
+  assertLocalDevelopmentDatabase(migratorUrl);
 
-  const pool = getPool();
+  const migratorPool = createPool(migratorUrl);
 
   try {
     console.log("Resetting local Fluxora data...");
 
     // Keep the schema and migration history intact. CASCADE clears tenant data
     // and any current/future rows that reference organizations.
-    await pool.query("TRUNCATE TABLE oauth_login_states");
-    await pool.query("TRUNCATE TABLE organizations CASCADE");
+    await migratorPool.query("TRUNCATE TABLE oauth_login_states");
+    await migratorPool.query("TRUNCATE TABLE organizations CASCADE");
 
     await seedLocalData();
     console.log("Local data reset and reseeded.");
   } finally {
+    await migratorPool.end();
     await closePool();
   }
 }
 
-main().catch((error: unknown) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+const currentFile = fileURLToPath(import.meta.url);
+
+if (process.argv[1] === currentFile) {
+  runResetCli().catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

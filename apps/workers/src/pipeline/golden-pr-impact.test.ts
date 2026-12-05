@@ -3,23 +3,25 @@ import crypto from "node:crypto";
 import { describe, it, beforeAll, afterAll } from "vitest";
 
 import {
-  closePool,
   createAnalysisRun,
   createOrganization,
   createRepository,
   createRepositorySnapshot,
   getImpactAnalysisById,
   getLatestImpactAnalysisForPullRequest,
-  getPool,
   listEvidenceForAnalysisRun,
   listGraphNodes,
   listImpactFindingEvidence,
   loadRootEnvFile,
   persistPullRequestImpactAnalysis,
   PullRequestNotFoundError,
-  runMigrations,
   savePullRequestWithFiles,
 } from "@fluxora/db";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "@fluxora/db/testing";
 
 import {
   PULL_REQUEST_IMPACT_ANALYSIS_JOB_TYPE,
@@ -46,60 +48,20 @@ import {
 loadRootEnvFile();
 
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" &&
-  process.env.DATABASE_URL.length > 0;
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" &&
+    process.env.DATABASE_URL.length > 0);
 
 const RLS_TEST_ROLE = "fluxora_rls_test";
-
-async function ensureRlsTestRole(pool: ReturnType<typeof getPool>): Promise<void> {
-  await pool.query(`
-    DO $$
-    BEGIN
-      CREATE ROLE fluxora_rls_test
-        NOSUPERUSER
-        NOCREATEDB
-        NOCREATEROLE
-        NOINHERIT
-        NOLOGIN
-        NOBYPASSRLS;
-    EXCEPTION
-      WHEN duplicate_object THEN NULL;
-    END
-    $$;
-  `);
-
-  await pool.query(`GRANT fluxora_rls_test TO CURRENT_USER`);
-  await pool.query(`GRANT USAGE ON SCHEMA public TO fluxora_rls_test`);
-  await pool.query(`
-    DO $$
-    BEGIN
-      GRANT USAGE ON TYPE repository_connection_status TO fluxora_rls_test;
-    EXCEPTION
-      WHEN undefined_object THEN NULL;
-    END
-    $$;
-  `);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_current_org_id() TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_repository_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_snapshot_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_analysis_run_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_pull_request_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_impact_analysis_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT SELECT ON TABLE organizations TO fluxora_rls_test`);
-  await pool.query(`
-    GRANT SELECT, INSERT, UPDATE, DELETE
-    ON TABLE repositories, repository_snapshots, commits, analysis_runs, graph_nodes, graph_edges, evidence, pull_requests, pull_request_files, impact_analyses
-    TO fluxora_rls_test
-  `);
-
-  process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
-}
 
 describe.skipIf(!hasDatabase)(
   "Step 47: Golden Fixture PR Impact Validation — End-to-End Deterministic Verification",
   { timeout: 180_000 },
   () => {
-    let pool: ReturnType<typeof getPool>;
+    let dbSetup: IsolatedTestDatabaseResult;
+    let pool: IsolatedTestDatabaseResult["pool"];
+    let originalRoleEnv: string | undefined;
     let orgA: Awaited<ReturnType<typeof createOrganization>>;
     let repoA: Awaited<ReturnType<typeof createRepository>>;
     let snapshotA: Awaited<ReturnType<typeof createRepositorySnapshot>>;
@@ -116,9 +78,34 @@ describe.skipIf(!hasDatabase)(
     let secondImpact: PersistImpactAnalysisResult;
 
     beforeAll(async () => {
-      pool = getPool();
-      await runMigrations(pool);
-      await ensureRlsTestRole(pool);
+      originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+      dbSetup = await setupIsolatedTestDatabase({
+        dbName: "fluxora_test_golden_pr",
+      });
+      pool = dbSetup.pool;
+      await ensureRlsTestRole(dbSetup.migratorPool, {
+        types: ["public.repository_connection_status"],
+        functions: [
+          "public.fluxora_repository_in_current_tenant(uuid)",
+          "public.fluxora_snapshot_in_current_tenant(uuid)",
+          "public.fluxora_analysis_run_in_current_tenant(uuid)",
+          "public.fluxora_pull_request_in_current_tenant(uuid)",
+          "public.fluxora_impact_analysis_in_current_tenant(uuid)",
+        ],
+        tables: [
+          "public.repositories",
+          "public.repository_snapshots",
+          "public.commits",
+          "public.analysis_runs",
+          "public.graph_nodes",
+          "public.graph_edges",
+          "public.evidence",
+          "public.pull_requests",
+          "public.pull_request_files",
+          "public.impact_analyses",
+        ],
+      });
+      process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
 
       // 1. Load and verify golden fixture manifests
       const goldenManifest = loadGoldenFixtureManifest();
@@ -252,7 +239,14 @@ describe.skipIf(!hasDatabase)(
     }, 180_000);
 
     afterAll(async () => {
-      await closePool();
+      if (originalRoleEnv === undefined) {
+        delete process.env.FLUXORA_DATABASE_ROLE;
+      } else {
+        process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+      }
+      if (dbSetup) {
+        await dbSetup.teardown();
+      }
     });
 
     // =========================================================================
@@ -695,7 +689,7 @@ describe.skipIf(!hasDatabase)(
     // =========================================================================
     it("F1. Worker job handler processes golden PR payload successfully", async () => {
       const fixedJobAnalysisId = crypto.randomUUID();
-      const deps = createProductionPullRequestImpactDependencies();
+      const deps = createProductionPullRequestImpactDependencies(pool);
 
       const job: Job = {
         id: crypto.randomUUID(),

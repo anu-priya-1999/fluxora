@@ -8,7 +8,7 @@ import {
   type Job,
 } from "@fluxora/shared-types";
 
-import type { JobHandler } from "../handlers.ts";
+import type { JobHandler, JobHandlerContext } from "../handlers.ts";
 import {
   createGithubIngestClient,
   type GithubPullRequestClient,
@@ -51,7 +51,7 @@ export function createProductionPullRequestDependencies(
 export function createPullRequestWebhookHandler(
   deps: PullRequestProcessorDependencies,
 ): JobHandler {
-  return async (job: Job): Promise<void> => {
+  return async (job: Job, context?: JobHandlerContext): Promise<void> => {
     if (job.type !== PULL_REQUEST_WEBHOOK_JOB_TYPE) {
       throw permanentIngestionError(
         "invalid_payload",
@@ -59,7 +59,8 @@ export function createPullRequestWebhookHandler(
       );
     }
 
-    await processPullRequestJob(job, deps);
+    context?.signal.throwIfAborted();
+    await processPullRequestJob(job, deps, context?.signal);
   };
 }
 

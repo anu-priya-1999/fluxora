@@ -49,12 +49,20 @@ export interface GithubPullRequestFileInfo {
 }
 
 export interface GithubIngestClient {
-  mintInstallationToken(installationId: string): Promise<string>;
-  getRepository(token: string, githubRepoId: string): Promise<GithubRepoInfo>;
+  mintInstallationToken(
+    installationId: string,
+    signal?: AbortSignal,
+  ): Promise<string>;
+  getRepository(
+    token: string,
+    githubRepoId: string,
+    signal?: AbortSignal,
+  ): Promise<GithubRepoInfo>;
   resolveCommit(
     token: string,
     fullName: string,
     ref: string,
+    signal?: AbortSignal,
   ): Promise<GithubCommitInfo>;
   downloadTarball(
     token: string,
@@ -66,17 +74,21 @@ export interface GithubIngestClient {
 }
 
 export interface GithubPullRequestClient {
-  mintInstallationToken(installationId: string): Promise<string>;
+  mintInstallationToken(
+    installationId: string,
+    signal?: AbortSignal,
+  ): Promise<string>;
   getPullRequest(
     token: string,
     fullName: string,
     pullNumber: number,
+    signal?: AbortSignal,
   ): Promise<GithubPullRequestInfo>;
   getPullRequestFiles(
     token: string,
     fullName: string,
     pullNumber: number,
-    options?: { maxFiles?: number },
+    options?: { maxFiles?: number; signal?: AbortSignal },
   ): Promise<GithubPullRequestFileInfo[]>;
 }
 
@@ -91,7 +103,11 @@ export function createGithubIngestClient(input: {
   const apiBaseUrl = input.config.apiBaseUrl.replace(/\/$/, "");
 
   return {
-    async mintInstallationToken(installationId: string): Promise<string> {
+    async mintInstallationToken(
+      installationId: string,
+      signal?: AbortSignal,
+    ): Promise<string> {
+      signal?.throwIfAborted();
       let appJwt: string;
       try {
         appJwt = createGithubAppJwt({
@@ -116,6 +132,7 @@ export function createGithubIngestClient(input: {
           method: "POST",
           authorization: `Bearer ${appJwt}`,
           apiBaseUrl,
+          ...(signal === undefined ? {} : { signal }),
         },
       );
 
@@ -134,7 +151,9 @@ export function createGithubIngestClient(input: {
     async getRepository(
       token: string,
       githubRepoId: string,
+      signal?: AbortSignal,
     ): Promise<GithubRepoInfo> {
+      signal?.throwIfAborted();
       const response = await githubFetch(
         fetchImpl,
         `${apiBaseUrl}/repositories/${githubRepoId}`,
@@ -142,6 +161,7 @@ export function createGithubIngestClient(input: {
           method: "GET",
           authorization: `Bearer ${token}`,
           apiBaseUrl,
+          ...(signal === undefined ? {} : { signal }),
         },
       );
 
@@ -170,7 +190,9 @@ export function createGithubIngestClient(input: {
       token: string,
       fullName: string,
       ref: string,
+      signal?: AbortSignal,
     ): Promise<GithubCommitInfo> {
+      signal?.throwIfAborted();
       const encodedRef = encodeURIComponent(ref).replaceAll("%2F", "/");
       const response = await githubFetch(
         fetchImpl,
@@ -180,6 +202,7 @@ export function createGithubIngestClient(input: {
           authorization: `Bearer ${token}`,
           apiBaseUrl,
           notFoundCode: "invalid_ref",
+          ...(signal === undefined ? {} : { signal }),
         },
       );
 
@@ -289,7 +312,9 @@ export function createGithubIngestClient(input: {
       token: string,
       fullName: string,
       pullNumber: number,
+      signal?: AbortSignal,
     ): Promise<GithubPullRequestInfo> {
+      signal?.throwIfAborted();
       const response = await githubFetch(
         fetchImpl,
         `${apiBaseUrl}/repos/${fullName}/pulls/${pullNumber}`,
@@ -298,6 +323,7 @@ export function createGithubIngestClient(input: {
           authorization: `Bearer ${token}`,
           apiBaseUrl,
           notFoundCode: "invalid_ref",
+          ...(signal === undefined ? {} : { signal }),
         },
       );
 
@@ -360,7 +386,7 @@ export function createGithubIngestClient(input: {
       token: string,
       fullName: string,
       pullNumber: number,
-      options?: { maxFiles?: number },
+      options?: { maxFiles?: number; signal?: AbortSignal },
     ): Promise<GithubPullRequestFileInfo[]> {
       const maxFiles = options?.maxFiles ?? 1000;
       const allFiles: GithubPullRequestFileInfo[] = [];
@@ -368,6 +394,7 @@ export function createGithubIngestClient(input: {
       const perPage = 100;
 
       while (true) {
+        options?.signal?.throwIfAborted();
         const response = await githubFetch(
           fetchImpl,
           `${apiBaseUrl}/repos/${fullName}/pulls/${pullNumber}/files?per_page=${perPage}&page=${page}`,
@@ -376,6 +403,7 @@ export function createGithubIngestClient(input: {
             authorization: `Bearer ${token}`,
             apiBaseUrl,
             notFoundCode: "invalid_ref",
+            ...(options?.signal === undefined ? {} : { signal: options.signal }),
           },
         );
 

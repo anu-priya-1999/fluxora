@@ -299,18 +299,31 @@ export async function getJobById(
   });
 }
 
+export const DEFAULT_LEASE_SECONDS = 60;
+export const MAX_LEASE_SECONDS = 900;
+
+export function validateLeaseSeconds(leaseSeconds: number): void {
+  if (
+    !Number.isInteger(leaseSeconds) ||
+    leaseSeconds <= 0 ||
+    leaseSeconds > MAX_LEASE_SECONDS
+  ) {
+    throw new Error(
+      `leaseSeconds must be a positive integer between 1 and ${MAX_LEASE_SECONDS}`,
+    );
+  }
+}
+
 export async function claimNextJob(
   workerId: string,
-  leaseSeconds = 60,
+  leaseSeconds = DEFAULT_LEASE_SECONDS,
   clientOrPool?: pg.Pool | pg.PoolClient,
 ): Promise<Job | null> {
   if (workerId.trim().length === 0) {
     throw new Error("workerId must not be empty");
   }
 
-  if (!Number.isInteger(leaseSeconds) || leaseSeconds <= 0) {
-    throw new Error("leaseSeconds must be a positive integer");
-  }
+  validateLeaseSeconds(leaseSeconds);
 
   return withWorkerClient(clientOrPool, async (client) => {
     const result = await client.query<JobRow>(
@@ -343,6 +356,68 @@ export async function claimNextJob(
 
     if (row === undefined) {
       return null;
+    }
+
+    return mapJob(row);
+  });
+}
+
+export class JobLeaseLostError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JobLeaseLostError";
+  }
+}
+
+export async function renewJobLease(
+  jobId: string,
+  workerId: string,
+  leaseSeconds = DEFAULT_LEASE_SECONDS,
+  clientOrPool?: pg.Pool | pg.PoolClient,
+): Promise<Job> {
+  if (jobId.trim().length === 0) {
+    throw new Error("jobId must not be empty");
+  }
+
+  if (workerId.trim().length === 0) {
+    throw new Error("workerId must not be empty");
+  }
+
+  validateLeaseSeconds(leaseSeconds);
+
+  return withWorkerClient(clientOrPool, async (client) => {
+    const result = await client.query<JobRow>(
+      `
+        SELECT
+          id,
+          organization_id,
+          type,
+          payload,
+          status,
+          idempotency_key,
+          attempt_count,
+          max_attempts,
+          configured_max_attempts,
+          available_at,
+          locked_at,
+          locked_by,
+          lease_expires_at,
+          last_error,
+          created_at,
+          started_at,
+          completed_at,
+          failed_at
+        FROM public.fluxora_renew_job_lease($1, $2, $3)
+      `,
+      [jobId.trim(), workerId.trim(), leaseSeconds],
+    );
+
+    const row = result.rows[0];
+
+    if (row === undefined) {
+      throw new JobLeaseLostError(
+        "Job lease renewal rejected: job is not running, not owned by the worker, or its lease has expired",
+      );
     }
 
     return mapJob(row);

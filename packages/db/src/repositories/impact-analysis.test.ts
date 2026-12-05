@@ -8,8 +8,11 @@ import type {
 } from "@fluxora/shared-types";
 
 import { loadRootEnvFile } from "../cli/env.ts";
-import { closePool, getPool } from "../pool.ts";
-import { runMigrations } from "../migrate/runner.ts";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "../testing/test-database.ts";
 import { createOrganization } from "./organization.ts";
 import { createRepository } from "./repository.ts";
 import { createRepositorySnapshot } from "./repository-snapshot.ts";
@@ -36,53 +39,9 @@ loadRootEnvFile();
 const RLS_TEST_ROLE = "fluxora_rls_test";
 
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0;
-
-async function ensureRlsTestRole(pool: ReturnType<typeof getPool>): Promise<void> {
-  await runMigrations(pool);
-
-  await pool.query(`
-    DO $$
-    BEGIN
-      CREATE ROLE fluxora_rls_test
-        NOSUPERUSER
-        NOCREATEDB
-        NOCREATEROLE
-        NOINHERIT
-        NOLOGIN
-        NOBYPASSRLS;
-    EXCEPTION
-      WHEN duplicate_object THEN NULL;
-    END
-    $$;
-  `);
-
-  await pool.query(`GRANT fluxora_rls_test TO CURRENT_USER`);
-  await pool.query(`GRANT USAGE ON SCHEMA public TO fluxora_rls_test`);
-  await pool.query(`
-    GRANT USAGE ON TYPE repository_connection_status TO fluxora_rls_test
-  `);
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_current_org_id() TO fluxora_rls_test`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_repository_in_current_tenant(uuid) TO fluxora_rls_test`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_pull_request_in_current_tenant(uuid) TO fluxora_rls_test`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION fluxora_impact_analysis_in_current_tenant(uuid) TO fluxora_rls_test`,
-  );
-  await pool.query(`GRANT SELECT ON TABLE organizations TO fluxora_rls_test`);
-  await pool.query(`
-    GRANT SELECT, INSERT, UPDATE, DELETE
-    ON TABLE repositories, repository_snapshots, commits, analysis_runs, graph_nodes, graph_edges, evidence, pull_requests, pull_request_files, impact_analyses
-    TO fluxora_rls_test
-  `);
-
-  process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
-}
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0);
 
 function makeNode(
   id: string,
@@ -257,7 +216,9 @@ describe("Step 44: Impact Analysis Persistence & Evidence - Unit & Validation Te
 // ===========================================================================
 
 describe.skipIf(!hasDatabase)("Step 44: Impact Analysis Persistence & Evidence - PostgreSQL Integration", () => {
+  let dbSetup: IsolatedTestDatabaseResult;
   let pool: pg.Pool;
+  let originalRoleEnv: string | undefined;
   const suffix = Math.random().toString(36).substring(2, 8);
 
   let orgA: { id: string };
@@ -274,11 +235,37 @@ describe.skipIf(!hasDatabase)("Step 44: Impact Analysis Persistence & Evidence -
   let nodeService: GraphNode;
 
   beforeAll(async () => {
-    pool = getPool();
-    await ensureRlsTestRole(pool);
+    originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+    dbSetup = await setupIsolatedTestDatabase({
+      dbName: "fluxora_test_impact_analysis",
+    });
+    pool = dbSetup.pool;
+    await ensureRlsTestRole(dbSetup.migratorPool, {
+      types: ["public.repository_connection_status"],
+      functions: [
+        "public.fluxora_repository_in_current_tenant(uuid)",
+        "public.fluxora_snapshot_in_current_tenant(uuid)",
+        "public.fluxora_analysis_run_in_current_tenant(uuid)",
+        "public.fluxora_pull_request_in_current_tenant(uuid)",
+        "public.fluxora_impact_analysis_in_current_tenant(uuid)",
+      ],
+      tables: [
+        "public.repositories",
+        "public.repository_snapshots",
+        "public.commits",
+        "public.analysis_runs",
+        "public.graph_nodes",
+        "public.graph_edges",
+        "public.evidence",
+        "public.pull_requests",
+        "public.pull_request_files",
+        "public.impact_analyses",
+      ],
+    });
+    process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
 
     // Setup Org A
-    orgA = await createOrganization(pool, { name: `impact-persist-org-a-${suffix}` });
+    orgA = await createOrganization(dbSetup.migratorPool, { name: `impact-persist-org-a-${suffix}` });
     repoA = await createRepository(pool, {
       organizationId: orgA.id,
       githubRepoId: `${Math.floor(Math.random() * 1_000_000) + 2000}`,
@@ -304,7 +291,7 @@ describe.skipIf(!hasDatabase)("Step 44: Impact Analysis Persistence & Evidence -
     });
 
     // Setup Org B for tenant isolation testing
-    orgB = await createOrganization(pool, { name: `impact-persist-org-b-${suffix}` });
+    orgB = await createOrganization(dbSetup.migratorPool, { name: `impact-persist-org-b-${suffix}` });
 
     // Seed Graph Nodes in Run A
     nodeModule = await createGraphNode(pool, {
@@ -437,8 +424,13 @@ describe.skipIf(!hasDatabase)("Step 44: Impact Analysis Persistence & Evidence -
   });
 
   afterAll(async () => {
-    if (pool) {
-      await closePool();
+    if (originalRoleEnv === undefined) {
+      delete process.env.FLUXORA_DATABASE_ROLE;
+    } else {
+      process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+    }
+    if (dbSetup) {
+      await dbSetup.teardown();
     }
   });
 

@@ -14066,3 +14066,57 @@ Global Step 71 introduces Fluxora's first **narrowly scoped, opt-in deterministi
   - Requires `runtime_telemetry.enable_rule_overrides: true` (valid only when runtime telemetry is enabled).
   - Applies an in-memory `hasCircuitBreaker: true` overlay on `calls.circuit_breaker` when static `hasCircuitBreaker` is `"unknown"` and trip count $> 0$ (`applied_runtime_trip_count`), preserves static `true` (`corroborated_static_true`), and never overrides explicit static `false` (`static_false_conflict`).
   - Records full provenance (`metadata.runtimeTelemetry.runtimeCircuitBreakerOverride`) via `EvidenceWriter.createSimulationStateEvidence` and surfaces `rule_overrides_enabled`, `override_policy_version`, and `circuit_breaker_overrides` on `SimulationResponse.runtime_telemetry`.
+
+
+---
+
+## Production Hardening: PostgreSQL Runtime Identity Separation & Worker Telemetry Least Privilege
+
+### 1. Objective & Environment Contract
+Separates PostgreSQL authentication and privileges across Fluxora's three execution planes without introducing redundant username/password environment variables:
+- `DATABASE_URL`: API runtime (`fluxora_app`), resolved exclusively by `getDatabaseUrl()` in `packages/db/src/config.ts`. The API process never reads `WORKER_DATABASE_URL` or `MIGRATOR_DATABASE_URL`.
+- `WORKER_DATABASE_URL`: Worker runtime and lease-heartbeat threads (`fluxora_worker`), resolved by `getWorkerDatabaseUrl()` and applied to the process-local pool via `configurePool()` before any query. Production worker startup (`apps/workers/src/run.ts`) fails immediately if `WORKER_DATABASE_URL` is absent; non-production test/benchmark role-switching (`FLUXORA_DATABASE_ROLE=fluxora_worker`) retains intentional opt-in fallback.
+- `MIGRATOR_DATABASE_URL`: Migration (`db:migrate`), reset (`db:reset`), and `db:seed` migration phase, resolved by `getMigratorDatabaseUrl()` with explicit backwards-compatible fallback to `DATABASE_URL` for existing CI/tests. Uses dedicated `createPool()` instances so the runtime pool configuration remains unaffected; `db:seed` performs ordinary seed writes via `getPool()` (`DATABASE_URL`).
+
+### 2. Pool Isolation & Heartbeat Thread Identity
+- `packages/db/src/pool.ts` provides `configurePool(connectionString)` and `getConfiguredPoolUrl()`, rejecting attempts to reconfigure an already initialized pool with a different connection string while keeping connection strings and passwords out of error messages and logs.
+- `apps/workers/src/worker.ts` passes the exact resolved worker URL (`WORKER_DATABASE_URL` / configured pool URL) to `apps/workers/src/lease-heartbeat-worker.ts` via `LeaseHeartbeatWorkerData.databaseUrl`. The heartbeat worker thread validates `data.databaseUrl` explicitly, calls `configurePool(data.databaseUrl)`, and never falls back to `DATABASE_URL`.
+
+### 3. Role Provisioning & Migration 0035 (`0035_worker_telemetry_least_privilege.sql`)
+- `fluxora_app` and `fluxora_worker` are administrator-provisioned `LOGIN` roles (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`) provisioned prior to running migrations so conditional `GRANT`/`REVOKE` blocks apply.
+- Forward-only migration `0035_worker_telemetry_least_privilege.sql` conditionally revokes `DELETE` from `fluxora_worker` on `public.observations`, `public.telemetry_sources`, and `public.runtime_edge_enrichments`, while preserving `SELECT`, `INSERT`, `UPDATE`, existing `RLS`/`FORCE ROW LEVEL SECURITY` policies, queue/lease `EXECUTE` grants, and `fluxora_app` privileges.
+
+### 4. Verification & Learning Note
+- `packages/db/src/runtime-identity.test.ts`: Validates `getDatabaseUrl()`, `getWorkerDatabaseUrl()`, `getMigratorDatabaseUrl()`, `configurePool()` reconfiguration rejection, and secret-free error messages.
+- `apps/workers/src/worker-identity.test.ts`: Validates heartbeat thread `WORKER_DATABASE_URL` propagation, role-switching fallback in tests, and production startup failure when `WORKER_DATABASE_URL` is absent.
+- `packages/db/src/migrate/worker-telemetry-least-privilege.test.ts`: Verifies Migration 0035 `DELETE` revocation, preserved `SELECT`/`INSERT`/`UPDATE`, `FORCE ROW LEVEL SECURITY`, queue/lease function permissions, and real separate API/worker login connections (`session_user`, `current_user`, `rolsuper = false`, `rolbypassrls = false`) on a disposable test database.
+- **Learning Note**: [`learning/notes/Runtime-Identity-Separation-And-Worker-Hardening.md`](../learning/notes/Runtime-Identity-Separation-And-Worker-Hardening.md).
+
+
+---
+
+## Global Step 72: Analysis Pipeline Load Testing & Capacity Tuning
+
+### 1. Objective and Architectural Context
+Global Step 72 validates Fluxora's deterministic Phase 3 + Graph Projection + PostgreSQL persistence pipeline and `JobWorker` multi-process concurrency against capacity limits (`10,000` files, `100 MiB` extracted, `5 MiB` per file, `1,536 MiB` cooperative RSS) and production lease reliability (`ADR-025`, `ADR-026`).
+
+### 2. Implemented Benchmark & Lease Hardening
+- **Benchmark Isolation (`apps/workers/src/benchmarks/bench-db.ts`, `worker-process.ts`, `worker-concurrency.ts`):** Child benchmark workers derive `WORKER_DATABASE_URL` targeting `fluxora_step72_bench_test` with `fluxora_worker` credentials, never inherit `fluxora_dev`, and verify `current_database()`, `current_user`, `rolsuper = false`, and `rolbypassrls = false` before claiming jobs. `worker-concurrency.ts` supports `--workers=N` (`1..8`) with free-memory preflights and watchdogs.
+- **Custom Persistence Workloads (`apps/workers/src/benchmarks/pg-persistence.ts`):** Supports `--repo=<path>`, `--name=<name>`, and `--persistence-timeout-ms=<ms>` (default `600,000 ms`) with per-workload repository/snapshot/run provenance, 5-stage timings, `fluxora_app` RLS assertions, and exact projected-vs-persisted count parity.
+- **Production Lease Renewal (`ADR-026`):** `Migration 0033`, `Migration 0034`, and `apps/workers/src/lease-heartbeat-worker.ts` renew PostgreSQL job leases on an independent `node:worker_threads` event loop while synchronous AST parsing runs on the main thread.
+
+### 3. Measured Capacity Results (`fluxora_step72_bench_test`)
+- **Part 1 (Corrected Default Persistence, `fluxora_app` RLS):**
+  - `golden_shadcn_taxonomy` (`157` files, `0.60 MiB`): `2,756` records (`490` nodes, `888` edges, `1,378` evidence) persisted in `8,254.56 ms` (`333.9 rec/s`), `countsMatchProjection: true`, `0` failures.
+  - `real_nestjs_nest` (`2,824` files, `10.02 MiB`): `61,872` records (`10,457` nodes, `20,479` edges, `30,936` evidence) persisted in `110,742.10 ms` (`558.7 rec/s`), `countsMatchProjection: true`, `0` failures.
+- **Part 2 (10,000-File / 93.33-MiB Synthetic Persistence, `fluxora_app` RLS):**
+  - `synthetic_10k_100mib` (`10,000` files, `97,868,278` UTF-8 bytes): `139,968` records (`29,994` nodes, `39,990` edges, `69,984` evidence) persisted in `191,614.99 ms` (`730.5 rec/s`), `countsMatchProjection: true`, `0` failures.
+- **Part 3 (3-Worker Concurrency, `benchmark.analyze`, `fluxora_worker`):**
+  - `3_workers_golden_taxonomy_concurrent`: `3/3` succeeded in `21,280.39 ms` (`22.13 files/s`, `530.12 MiB` sum-of-per-worker peak RSS, `55.0%` CPU, exit codes `[0, 0, 0]`).
+  - `3_workers_real_concurrent` (`nestjs/nest` + `typeorm/typeorm` + `nestjs/nest`): `3/3` succeeded in `96,763.00 ms` (`97.70 files/s`, `1,042.42 MiB` sum-of-per-worker peak RSS, `156.3%` CPU, exit codes `[0, 0, 0]`).
+- **Part 4 (Linux cgroup v2 Memory Enforcement):** Executed in Ubuntu on WSL2 with `systemd` active, `cgroup v2`, `MemorySwapMax=0`, Fluxora benchmark CLI on Node.js `24.18.0`, `nestjs/nest` commit `61580e2bd747fe8af8679443c27d856863701d25` (`2,824` loaded files, ~`10.18 MB`), internal Fluxora RSS budget `1536 MiB`, and benchmark timeout `120` seconds:
+  - `256 MiB` `MemoryMax`: **Completed** in `35.52 s` (`memory.peak = 256 MiB`, `memory.events: max = 593`, `oom_kill = 0`).
+  - `224 MiB` `MemoryMax`: **Completed** in `38.16 s` (`memory.peak = 224 MiB`, `memory.events: max = 993`, `oom_kill = 0`).
+  - `192 MiB` `MemoryMax`: **Aborted: timeout** in `121.81 s` (`memory.peak = 192 MiB`, `memory.events: max = 134,037`, `oom_kill = 0`), timed out during `tree_sitter_fallback`; Linux did not OOM-kill the process.
+  - **Interpretation:** cgroup memory ceilings were actively enforced (`memory.peak` capped at each `MemoryMax`), and `memory.events: max` counts cgroup memory-limit hits rather than OOM kills. At `192 MiB`, Fluxora's internal `120 s` benchmark timeout aborted the run under severe reclaim/thrashing—distinct from kernel OOM termination (`oom_kill = 0`). `224 MiB` is the lowest successfully tested limit in these runs, not a guaranteed minimum, and kernel OOM-kill behavior remains **unverified**.
+- **Implementation Report:** [`learning/implementations/phase-11/step-72-analysis-pipeline-load-testing-and-capacity-tuning.md`](../learning/implementations/phase-11/step-72-analysis-pipeline-load-testing-and-capacity-tuning.md).

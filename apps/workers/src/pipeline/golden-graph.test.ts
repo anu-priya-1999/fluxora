@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it, beforeAll, afterAll } from "vitest";
 
 import {
-  closePool,
   createAnalysisRun,
   createOrganization,
   createRepository,
@@ -11,15 +10,18 @@ import {
   getGraphEdgeById,
   getGraphNodeByCanonicalId,
   getGraphNodeById,
-  getPool,
   listEvidenceForAnalysisRun,
   listEvidenceForSubject,
   listGraphEdges,
   listGraphNodes,
   loadRootEnvFile,
-  runMigrations,
   traverseGraph,
 } from "@fluxora/db";
+import {
+  ensureRlsTestRole,
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "@fluxora/db/testing";
 
 import {
   GOLDEN_FIXTURE_ID,
@@ -36,46 +38,19 @@ import {
 loadRootEnvFile();
 
 const hasDatabase =
-  typeof process.env.DATABASE_URL === "string" &&
-  process.env.DATABASE_URL.length > 0;
+  (typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+    process.env.MIGRATOR_DATABASE_URL.length > 0) ||
+  (typeof process.env.DATABASE_URL === "string" &&
+    process.env.DATABASE_URL.length > 0);
 
 const RLS_TEST_ROLE = "fluxora_rls_test";
-
-async function ensureRlsTestRole(pool: ReturnType<typeof getPool>): Promise<void> {
-  await pool.query(`
-    DO $$
-    BEGIN
-      CREATE ROLE fluxora_rls_test
-        NOSUPERUSER
-        NOCREATEDB
-        NOCREATEROLE
-        NOINHERIT
-        NOLOGIN
-        NOBYPASSRLS;
-    EXCEPTION
-      WHEN duplicate_object THEN NULL;
-    END
-    $$;
-  `);
-
-  await pool.query(`GRANT fluxora_rls_test TO CURRENT_USER`);
-  await pool.query(`GRANT USAGE ON SCHEMA public TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_current_org_id() TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_repository_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_snapshot_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT EXECUTE ON FUNCTION fluxora_analysis_run_in_current_tenant(uuid) TO fluxora_rls_test`);
-  await pool.query(`GRANT SELECT ON TABLE organizations TO fluxora_rls_test`);
-  await pool.query(`
-    GRANT SELECT, INSERT, UPDATE, DELETE
-    ON TABLE repositories, repository_snapshots, commits, analysis_runs, graph_nodes, graph_edges, evidence
-    TO fluxora_rls_test
-  `);
-}
 
 describe.skipIf(!hasDatabase)(
   "Step 33: Golden Fixture Graph Verification — End-to-End Contract Validation",
   () => {
-    let pool: ReturnType<typeof getPool>;
+    let dbSetup: IsolatedTestDatabaseResult;
+    let pool: IsolatedTestDatabaseResult["pool"];
+    let originalRoleEnv: string | undefined;
     let orgA: Awaited<ReturnType<typeof createOrganization>>;
     let repoA: Awaited<ReturnType<typeof createRepository>>;
     let snapshotA: Awaited<ReturnType<typeof createRepositorySnapshot>>;
@@ -92,9 +67,29 @@ describe.skipIf(!hasDatabase)(
     let normalized: Awaited<ReturnType<typeof runPhase3Pipeline>>["normalized"];
 
     beforeAll(async () => {
-      pool = getPool();
-      await runMigrations(pool);
-      await ensureRlsTestRole(pool);
+      originalRoleEnv = process.env.FLUXORA_DATABASE_ROLE;
+      dbSetup = await setupIsolatedTestDatabase({
+        dbName: "fluxora_test_golden_graph",
+      });
+      pool = dbSetup.pool;
+      await ensureRlsTestRole(dbSetup.migratorPool, {
+        functions: [
+          "public.fluxora_repository_in_current_tenant(uuid)",
+          "public.fluxora_snapshot_in_current_tenant(uuid)",
+          "public.fluxora_analysis_run_in_current_tenant(uuid)",
+        ],
+        tables: [
+          "public.repositories",
+          "public.repository_snapshots",
+          "public.commits",
+          "public.analysis_runs",
+          "public.graph_nodes",
+          "public.graph_edges",
+          "public.evidence",
+          "public.runtime_edge_enrichments",
+        ],
+      });
+      process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
 
       // 1. Load golden fixture source snapshot files
       const manifest = loadGoldenFixtureManifest();
@@ -189,7 +184,14 @@ describe.skipIf(!hasDatabase)(
     });
 
     afterAll(async () => {
-      await closePool();
+      if (originalRoleEnv === undefined) {
+        delete process.env.FLUXORA_DATABASE_ROLE;
+      } else {
+        process.env.FLUXORA_DATABASE_ROLE = originalRoleEnv;
+      }
+      if (dbSetup) {
+        await dbSetup.teardown();
+      }
     });
 
     // =========================================================================
