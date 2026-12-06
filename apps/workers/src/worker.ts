@@ -430,32 +430,42 @@ export class JobWorker {
         try {
           await renewFn(job.id, this.workerId, this.leaseSeconds);
         } catch (error: unknown) {
-          if (stopped) {
-            return;
-          }
           const err =
             error instanceof Error ? error : new Error(getErrorMessage(error));
+
           const isLeaseLost =
-            err instanceof JobLeaseLostError || err.name === "JobLeaseLostError";
+            err instanceof JobLeaseLostError ||
+            err.name === "JobLeaseLostError";
+
           if (isLeaseLost) {
             stopped = true;
             clearInterval(timer);
+
             const lostErr =
               err instanceof JobLeaseLostError
                 ? err
                 : new JobLeaseLostError(err.message);
+
             leaseLostError = lostErr;
             abortController.abort(lostErr);
+
             console.error(
               `[worker:${this.workerId}] lease lost for job ${job.id}:`,
               lostErr.message,
             );
+
             this.onLeaseLost?.(job, lostErr);
           } else {
+            // Ignore transient renewal errors only after shutdown begins.
+            if (stopped) {
+              return;
+            }
+
             console.error(
               `[worker:${this.workerId}] lease renewal error for job ${job.id}:`,
               err.message,
             );
+
             this.onLeaseRenewalError?.(job, err);
           }
         } finally {

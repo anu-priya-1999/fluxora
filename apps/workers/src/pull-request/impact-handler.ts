@@ -3,10 +3,7 @@ import {
   markSpanError,
   markSpanSuccess,
 } from "@fluxora/observability";
-import {
-  getPool,
-  persistPullRequestImpactAnalysis,
-} from "@fluxora/db";
+import { getPool, persistPullRequestImpactAnalysis } from "@fluxora/db";
 import {
   PULL_REQUEST_IMPACT_ANALYSIS_JOB_TYPE,
   parsePullRequestImpactAnalysisJobPayload,
@@ -39,15 +36,19 @@ export interface PullRequestImpactDependencies {
 export function createProductionPullRequestImpactDependencies(
   pool?: ReturnType<typeof getPool>,
 ): PullRequestImpactDependencies {
+  const resolvePool = () => pool ?? getPool();
+
   return {
     async persistAnalysis(
       options: PersistPullRequestImpactAnalysisOptions,
       signal?: AbortSignal,
     ) {
-      return persistPullRequestImpactAnalysis(pool ?? getPool(), options, signal);
+      return persistPullRequestImpactAnalysis(resolvePool(), options, signal);
     },
     async explainImpact(options) {
-      return orchestrateImpactExplanation(options);
+      return orchestrateImpactExplanation(options, {
+        pool: resolvePool(),
+      });
     },
   };
 }
@@ -88,9 +89,13 @@ export async function processPullRequestImpactJob(
       {
         organizationId: job.organizationId,
         pullRequestId: payload.pullRequestId,
-        ...(payload.analysisRunId ? { analysisRunId: payload.analysisRunId } : {}),
+        ...(payload.analysisRunId
+          ? { analysisRunId: payload.analysisRunId }
+          : {}),
         ...(payload.impactAnalysisId ? { id: payload.impactAnalysisId } : {}),
-        ...(payload.maxDepth !== undefined ? { maxDepth: payload.maxDepth } : {}),
+        ...(payload.maxDepth !== undefined
+          ? { maxDepth: payload.maxDepth }
+          : {}),
         ...(payload.direction ? { direction: payload.direction } : {}),
         ...(payload.edgeTypes ? { edgeTypes: payload.edgeTypes } : {}),
         ...(payload.nodeTypes ? { nodeTypes: payload.nodeTypes } : {}),
@@ -107,7 +112,12 @@ export async function processPullRequestImpactJob(
     // Step 62: End-to-end AI Impact Explanation orchestration
     // Failure isolation: AI generation failure or rejection must NEVER turn a completed
     // deterministic impact analysis into a failure or trigger job retries.
-    if (result && result.impactAnalysis && result.impactAnalysis.status === "completed" && deps.explainImpact) {
+    if (
+      result &&
+      result.impactAnalysis &&
+      result.impactAnalysis.status === "completed" &&
+      deps.explainImpact
+    ) {
       signal?.throwIfAborted();
       try {
         await deps.explainImpact({
@@ -151,4 +161,3 @@ export function createPullRequestImpactAnalysisHandler(
     await processPullRequestImpactJob(job, deps, context?.signal);
   };
 }
-

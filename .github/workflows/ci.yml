@@ -19,7 +19,8 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fluxora_ci
+      DATABASE_URL: postgresql://fluxora_app:fluxora_app_ci_password@localhost:5432/fluxora_ci
+      WORKER_DATABASE_URL: postgresql://fluxora_worker:fluxora_worker_ci_password@localhost:5432/fluxora_ci
       FLUXORA_QUEUE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fluxora_queue_ci
       FLUXORA_CLUSTER_LOCK_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       MIGRATOR_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fluxora_ci
@@ -58,6 +59,20 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Provision runtime database roles
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE fluxora_app
+            LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
+            PASSWORD 'fluxora_app_ci_password';
+
+          CREATE ROLE fluxora_worker
+            LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
+            PASSWORD 'fluxora_worker_ci_password';
+          SQL
 
       - name: Migrate database
         run: pnpm db:migrate

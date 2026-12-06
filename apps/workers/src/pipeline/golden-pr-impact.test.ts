@@ -103,6 +103,7 @@ describe.skipIf(!hasDatabase)(
           "public.pull_requests",
           "public.pull_request_files",
           "public.impact_analyses",
+          "public.ai_analyses",
         ],
       });
       process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
