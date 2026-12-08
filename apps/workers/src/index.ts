@@ -13,6 +13,8 @@ export * from "./worker.ts";
 export * from "./ingest/handler.ts";
 export * from "./ingest/errors.ts";
 export * from "./ingest/limits.ts";
+export * from "./analyze/analyze.ts";
+export * from "./analyze/handler.ts";
 export * from "./fixtures/golden.ts";
 export * from "./detect/detector.ts";
 export * from "./symbols/extractor.ts";

@@ -404,57 +404,69 @@ function analyzeDatabaseProvenance(sourceFile: ts.SourceFile): DatabaseProvenanc
   };
 }
 
+export interface FileDatabaseDetectionResult {
+  readonly references: readonly RepositoryDatabaseReference[];
+  readonly diagnostics: readonly RepositoryDatabaseDiagnostic[];
+}
+
 /**
- * Detects database and ORM references across the files of a repository snapshot.
+ * Detects database and ORM references in a single source file.
  */
-export function detectRepositoryDatabaseReferences(
-  input: RepositoryDatabaseDetectionInput,
-): RepositoryDatabaseDetectionResult {
+export function detectFileDatabaseReferences(
+  relativePath: string,
+  sourceText: string,
+): FileDatabaseDetectionResult {
   const references: RepositoryDatabaseReference[] = [];
   const diagnostics: RepositoryDatabaseDiagnostic[] = [];
 
-  const sortedFilePaths = Array.from(input.files.keys()).sort();
-
-  for (const relativePath of sortedFilePaths) {
-    if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
-      continue;
-    }
-
-    const sourceText = input.files.get(relativePath) ?? "";
-    const scriptKind = getScriptKindForPath(relativePath);
-
-    let sourceFile: ts.SourceFile;
-    try {
-      sourceFile = ts.createSourceFile(
-        relativePath,
-        sourceText,
-        ts.ScriptTarget.Latest,
-        true,
-        scriptKind,
-      );
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      diagnostics.push({
-        filePath: relativePath,
-        message: `Failed to parse AST for database reference detection: ${message}`,
-        severity: "error",
-      });
-      continue;
-    }
-
-    // Extract provenance for this file
-    const scope = analyzeDatabaseProvenance(sourceFile);
-
-    // Inspect all nodes in the source file
-    function visit(node: ts.Node): void {
-      if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
-        inspectCallOrTaggedTemplate(node, relativePath, sourceFile, scope, references);
-      }
-      ts.forEachChild(node, visit);
-    }
-
-    visit(sourceFile);
+  if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
+    return { references, diagnostics };
   }
+
+  const scriptKind = getScriptKindForPath(relativePath);
+
+  let sourceFile: ts.SourceFile;
+  try {
+    sourceFile = ts.createSourceFile(
+      relativePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      scriptKind,
+    );
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    diagnostics.push({
+      filePath: relativePath,
+      message: `Failed to parse AST for database reference detection: ${message}`,
+      severity: "error",
+    });
+    return { references, diagnostics };
+  }
+
+  const scope = analyzeDatabaseProvenance(sourceFile);
+
+  function visit(node: ts.Node): void {
+    if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
+      inspectCallOrTaggedTemplate(node, relativePath, sourceFile, scope, references);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+
+  return { references, diagnostics };
+}
+
+/**
+ * Sorts and summarizes assembled per-file database references into a RepositoryDatabaseDetectionResult.
+ */
+export function summarizeRepositoryDatabaseReferences(
+  referencesInput: readonly RepositoryDatabaseReference[],
+  diagnosticsInput: readonly RepositoryDatabaseDiagnostic[],
+): RepositoryDatabaseDetectionResult {
+  const references = [...referencesInput];
+  const diagnostics = [...diagnosticsInput];
 
   // Deterministically sort references by filePath, then start offset, then id
   references.sort((a, b) => {
@@ -519,6 +531,31 @@ export function detectRepositoryDatabaseReferences(
     diagnostics,
     counts,
   };
+}
+
+/**
+ * Detects database and ORM references across the files of a repository snapshot.
+ */
+export function detectRepositoryDatabaseReferences(
+  input: RepositoryDatabaseDetectionInput,
+): RepositoryDatabaseDetectionResult {
+  const references: RepositoryDatabaseReference[] = [];
+  const diagnostics: RepositoryDatabaseDiagnostic[] = [];
+
+  const sortedFilePaths = Array.from(input.files.keys()).sort();
+
+  for (const relativePath of sortedFilePaths) {
+    if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
+      continue;
+    }
+
+    const sourceText = input.files.get(relativePath) ?? "";
+    const fileResult = detectFileDatabaseReferences(relativePath, sourceText);
+    references.push(...fileResult.references);
+    diagnostics.push(...fileResult.diagnostics);
+  }
+
+  return summarizeRepositoryDatabaseReferences(references, diagnostics);
 }
 
 /**

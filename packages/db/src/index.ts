@@ -59,6 +59,7 @@ export {
   RepositorySnapshotImmutableError,
   RepositorySnapshotValidationError,
   createRepositorySnapshot,
+  createRepositorySnapshotAndEnqueueAnalysis,
   getRepositorySnapshotById,
   listRepositorySnapshots,
   type CreateRepositorySnapshotInput,

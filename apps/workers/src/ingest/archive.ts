@@ -17,13 +17,23 @@ export interface ExtractResult {
   totalBytes: number;
 }
 
+export interface ExtractTarGzOptions {
+  readonly stripRoot?: boolean;
+}
+
 export async function extractTarGz(
   archive: Readable,
   destination: string,
   limits: IngestLimits,
   signal?: AbortSignal,
+  options?: ExtractTarGzOptions,
 ): Promise<ExtractResult> {
-  const extractor = new TarExtractWritable(destination, limits, signal);
+  const extractor = new TarExtractWritable(
+    destination,
+    limits,
+    signal,
+    options?.stripRoot ?? true,
+  );
   const gunzip = createGunzip();
 
   try {
@@ -67,17 +77,20 @@ class TarExtractWritable extends Writable {
   private readonly destination: string;
   private readonly limits: IngestLimits;
   private readonly signal: AbortSignal | undefined;
+  private readonly stripRoot: boolean;
   private readonly startedAt = Date.now();
 
   constructor(
     destination: string,
     limits: IngestLimits,
     signal: AbortSignal | undefined,
+    stripRoot = true,
   ) {
     super();
     this.destination = path.resolve(destination);
     this.limits = limits;
     this.signal = signal;
+    this.stripRoot = stripRoot;
   }
 
   override _write(
@@ -234,7 +247,9 @@ class TarExtractWritable extends Writable {
       );
     }
 
-    const relative = stripArchiveRoot(headerName);
+    const relative = this.stripRoot
+      ? stripArchiveRoot(headerName)
+      : normalizeArchiveRelativePath(headerName);
     if (relative === null) {
       this.currentPath = null;
       return;
@@ -360,6 +375,16 @@ export function stripArchiveRoot(entryName: string): string | null {
   }
 
   parts.shift();
+  return parts.join("/");
+}
+
+function normalizeArchiveRelativePath(entryName: string): string | null {
+  const normalized = entryName.replaceAll("\\", "/").replace(/^\/+/, "");
+  const parts = normalized.split("/").filter((part) => part.length > 0 && part !== ".");
+  if (parts.length === 0) {
+    return null;
+  }
+
   return parts.join("/");
 }
 

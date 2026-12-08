@@ -1,6 +1,7 @@
 import {
   createEvent,
   createRepositorySnapshot,
+  createRepositorySnapshotAndEnqueueAnalysis,
   getGithubInstallationByOrganizationId,
   getPool,
   getRepositoryById,
@@ -75,6 +76,9 @@ export function createProductionIngestDependencies(
     snapshots: {
       create(input) {
         return createRepositorySnapshot(pool, input);
+      },
+      createAndEnqueueAnalysis(input) {
+        return createRepositorySnapshotAndEnqueueAnalysis(pool, input);
       },
     },
     events: {

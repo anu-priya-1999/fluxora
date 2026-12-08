@@ -452,58 +452,73 @@ function analyzeEventProvenance(sourceFile: ts.SourceFile): EventProvenanceScope
   };
 }
 
+export interface FileEventPatternDetectionResult {
+  readonly producers: readonly RepositoryEventPattern[];
+  readonly consumers: readonly RepositoryEventPattern[];
+  readonly diagnostics: readonly RepositoryEventPatternDiagnostic[];
+}
+
 /**
- * Detects event producer and consumer patterns across the files of a repository snapshot.
+ * Detects event producer and consumer patterns in a single source file.
  */
-export function detectRepositoryEventPatterns(
-  input: RepositoryEventPatternDetectionInput,
-): RepositoryEventPatternDetectionResult {
+export function detectFileEventPatterns(
+  relativePath: string,
+  sourceText: string,
+): FileEventPatternDetectionResult {
   const producers: RepositoryEventPattern[] = [];
   const consumers: RepositoryEventPattern[] = [];
   const diagnostics: RepositoryEventPatternDiagnostic[] = [];
 
-  const sortedFilePaths = Array.from(input.files.keys()).sort();
-
-  for (const relativePath of sortedFilePaths) {
-    if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
-      continue;
-    }
-
-    const sourceText = input.files.get(relativePath) ?? "";
-    const scriptKind = getScriptKindForPath(relativePath);
-
-    let sourceFile: ts.SourceFile;
-    try {
-      sourceFile = ts.createSourceFile(
-        relativePath,
-        sourceText,
-        ts.ScriptTarget.Latest,
-        true,
-        scriptKind,
-      );
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      diagnostics.push({
-        filePath: relativePath,
-        message: `Failed to parse AST for event pattern detection: ${message}`,
-        severity: "error",
-      });
-      continue;
-    }
-
-    // Extract provenance for this file
-    const provenance = analyzeEventProvenance(sourceFile);
-
-    // Inspect all call expressions in the source file
-    function visit(node: ts.Node): void {
-      if (ts.isCallExpression(node)) {
-        inspectCall(node, relativePath, sourceFile, provenance, producers, consumers);
-      }
-      ts.forEachChild(node, visit);
-    }
-
-    visit(sourceFile);
+  if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
+    return { producers, consumers, diagnostics };
   }
+
+  const scriptKind = getScriptKindForPath(relativePath);
+
+  let sourceFile: ts.SourceFile;
+  try {
+    sourceFile = ts.createSourceFile(
+      relativePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      scriptKind,
+    );
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    diagnostics.push({
+      filePath: relativePath,
+      message: `Failed to parse AST for event pattern detection: ${message}`,
+      severity: "error",
+    });
+    return { producers, consumers, diagnostics };
+  }
+
+  const provenance = analyzeEventProvenance(sourceFile);
+
+  function visit(node: ts.Node): void {
+    if (ts.isCallExpression(node)) {
+      inspectCall(node, relativePath, sourceFile, provenance, producers, consumers);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+
+  return { producers, consumers, diagnostics };
+}
+
+/**
+ * Sorts and summarizes assembled per-file event patterns into a RepositoryEventPatternDetectionResult.
+ */
+export function summarizeRepositoryEventPatterns(
+  producersInput: readonly RepositoryEventPattern[],
+  consumersInput: readonly RepositoryEventPattern[],
+  diagnosticsInput: readonly RepositoryEventPatternDiagnostic[],
+): RepositoryEventPatternDetectionResult {
+  const producers = [...producersInput];
+  const consumers = [...consumersInput];
+  const diagnostics = [...diagnosticsInput];
 
   // Deterministically sort producers and consumers by filePath, then start offset, then id
   producers.sort((a, b) => {
@@ -567,6 +582,33 @@ export function detectRepositoryEventPatterns(
     diagnostics,
     counts,
   };
+}
+
+/**
+ * Detects event producer and consumer patterns across the files of a repository snapshot.
+ */
+export function detectRepositoryEventPatterns(
+  input: RepositoryEventPatternDetectionInput,
+): RepositoryEventPatternDetectionResult {
+  const producers: RepositoryEventPattern[] = [];
+  const consumers: RepositoryEventPattern[] = [];
+  const diagnostics: RepositoryEventPatternDiagnostic[] = [];
+
+  const sortedFilePaths = Array.from(input.files.keys()).sort();
+
+  for (const relativePath of sortedFilePaths) {
+    if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
+      continue;
+    }
+
+    const sourceText = input.files.get(relativePath) ?? "";
+    const fileResult = detectFileEventPatterns(relativePath, sourceText);
+    producers.push(...fileResult.producers);
+    consumers.push(...fileResult.consumers);
+    diagnostics.push(...fileResult.diagnostics);
+  }
+
+  return summarizeRepositoryEventPatterns(producers, consumers, diagnostics);
 }
 
 /**

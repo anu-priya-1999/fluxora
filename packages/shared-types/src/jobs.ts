@@ -456,3 +456,46 @@ export interface TelemetryEnrichJobPayload {
   readonly repositoryId: string;
   readonly analysisRunId?: string | undefined;
 }
+
+/** PostgreSQL job type handled for repository snapshot analysis (Step 73). */
+export const REPOSITORY_ANALYZE_JOB_TYPE = "repository.analyze" as const;
+
+export interface RepositoryAnalyzeJobPayload {
+  readonly repositoryId: string;
+  readonly snapshotId: string;
+  readonly commitSha?: string | undefined;
+}
+
+/** Stable idempotency key for one repository snapshot analysis job. */
+export function repositoryAnalyzeIdempotencyKey(
+  repositoryId: string,
+  snapshotId: string,
+): string {
+  return `${REPOSITORY_ANALYZE_JOB_TYPE}:${repositoryId}:${snapshotId}`;
+}
+
+export function parseRepositoryAnalyzeJobPayload(
+  payload: JobPayload,
+): RepositoryAnalyzeJobPayload | null {
+  const repositoryId = payload["repositoryId"];
+  const snapshotId = payload["snapshotId"];
+  const commitSha = payload["commitSha"];
+
+  if (typeof repositoryId !== "string" || !UUID_PATTERN.test(repositoryId)) {
+    return null;
+  }
+
+  if (typeof snapshotId !== "string" || !UUID_PATTERN.test(snapshotId)) {
+    return null;
+  }
+
+  if (commitSha === undefined) {
+    return { repositoryId, snapshotId };
+  }
+
+  if (typeof commitSha !== "string" || !COMMIT_SHA_PATTERN.test(commitSha)) {
+    return null;
+  }
+
+  return { repositoryId, snapshotId, commitSha };
+}

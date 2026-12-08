@@ -241,6 +241,225 @@ export async function listAnalysisRuns(
   });
 }
 
+export async function getLatestCompletedAnalysisRunForRepositoryTx(
+  client: pg.PoolClient,
+  repositoryId: string,
+  options?: {
+    excludeSnapshotId?: string;
+    excludeAnalysisRunId?: string;
+  },
+): Promise<AnalysisRun | null> {
+  if (!UUID_REGEX.test(repositoryId)) {
+    return null;
+  }
+  if (
+    options?.excludeSnapshotId !== undefined &&
+    !UUID_REGEX.test(options.excludeSnapshotId)
+  ) {
+    return null;
+  }
+  if (
+    options?.excludeAnalysisRunId !== undefined &&
+    !UUID_REGEX.test(options.excludeAnalysisRunId)
+  ) {
+    return null;
+  }
+
+  const conditions = [
+    "rs.repository_id = $1::uuid",
+    "ar.status = 'completed'",
+  ];
+  const params: unknown[] = [repositoryId];
+
+  if (options?.excludeSnapshotId !== undefined) {
+    params.push(options.excludeSnapshotId);
+    conditions.push(`ar.snapshot_id <> $${params.length}::uuid`);
+  }
+
+  if (options?.excludeAnalysisRunId !== undefined) {
+    params.push(options.excludeAnalysisRunId);
+    conditions.push(`ar.id <> $${params.length}::uuid`);
+  }
+
+  const result = await client.query<AnalysisRunRow>(
+    `SELECT ar.id, ar.snapshot_id, ar.status, ar.parser_versions, ar.started_at, ar.completed_at, ar.coverage_summary, ar.created_at
+     FROM analysis_runs ar
+     JOIN repository_snapshots rs ON rs.id = ar.snapshot_id
+     WHERE ${conditions.join(" AND ")}
+     ORDER BY rs.created_at DESC, rs.id DESC, ar.completed_at DESC NULLS LAST, ar.created_at DESC, ar.id DESC
+     LIMIT 1`,
+    params,
+  );
+  const row = result.rows[0];
+  return row === undefined ? null : mapAnalysisRunRow(row);
+}
+
+export async function getLatestCompletedAnalysisRunForRepository(
+  pool: pg.Pool,
+  organizationId: string,
+  repositoryId: string,
+  options?: {
+    excludeSnapshotId?: string;
+    excludeAnalysisRunId?: string;
+  },
+): Promise<AnalysisRun | null> {
+  if (!UUID_REGEX.test(repositoryId)) {
+    return null;
+  }
+  if (
+    options?.excludeSnapshotId !== undefined &&
+    !UUID_REGEX.test(options.excludeSnapshotId)
+  ) {
+    return null;
+  }
+  if (
+    options?.excludeAnalysisRunId !== undefined &&
+    !UUID_REGEX.test(options.excludeAnalysisRunId)
+  ) {
+    return null;
+  }
+
+  return withTenant(pool, organizationId, async (client) => {
+    return getLatestCompletedAnalysisRunForRepositoryTx(
+      client,
+      repositoryId,
+      options,
+    );
+  });
+}
+
+/**
+ * Returns the latest completed AnalysisRun for a specific snapshot within an existing
+ * tenant-scoped transaction, or null if none exists.
+ */
+export async function getCompletedAnalysisRunForSnapshotTx(
+  client: pg.PoolClient,
+  snapshotId: string,
+): Promise<AnalysisRun | null> {
+  if (!UUID_REGEX.test(snapshotId)) {
+    return null;
+  }
+  const result = await client.query<AnalysisRunRow>(
+    `SELECT id, snapshot_id, status, parser_versions, started_at, completed_at, coverage_summary, created_at
+     FROM analysis_runs
+     WHERE snapshot_id = $1::uuid
+       AND status = 'completed'
+     ORDER BY completed_at DESC NULLS LAST, created_at DESC, id DESC
+     LIMIT 1`,
+    [snapshotId],
+  );
+  const row = result.rows[0];
+  return row === undefined ? null : mapAnalysisRunRow(row);
+}
+
+/**
+ * Acquires a row-level lock on the repository row inside an existing tenant-scoped
+ * transaction to serialize analysis finalization per repository without blocking
+ * concurrent snapshot inserts (FOR KEY SHARE) or unrelated repositories/tenants.
+ */
+export async function lockRepositoryForAnalysisFinalizationTx(
+  client: pg.PoolClient,
+  repositoryId: string,
+): Promise<void> {
+  if (!UUID_REGEX.test(repositoryId)) {
+    throw new AnalysisRunValidationError("Invalid repositoryId");
+  }
+  const result = await client.query<{ id: string }>(
+    `SELECT id
+     FROM repositories
+     WHERE id = $1::uuid
+     FOR NO KEY UPDATE`,
+    [repositoryId],
+  );
+  if (result.rows.length === 0) {
+    throw new AnalysisRunValidationError(
+      "Repository not found in tenant context.",
+    );
+  }
+}
+
+/**
+ * Returns true if a newer snapshot for the same repository already has a completed AnalysisRun.
+ * Prevents delayed out-of-order analysis jobs for older snapshots from superseding newer ones.
+ */
+export async function hasNewerCompletedAnalysisRunForSnapshotTx(
+  client: pg.PoolClient,
+  repositoryId: string,
+  snapshotId: string,
+): Promise<boolean> {
+  if (!UUID_REGEX.test(repositoryId) || !UUID_REGEX.test(snapshotId)) {
+    return false;
+  }
+
+  const result = await client.query<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM analysis_runs ar
+       JOIN repository_snapshots newer_rs ON newer_rs.id = ar.snapshot_id
+       JOIN repository_snapshots target_rs ON target_rs.id = $2::uuid
+       WHERE newer_rs.repository_id = $1::uuid
+         AND target_rs.repository_id = $1::uuid
+         AND ar.status = 'completed'
+         AND newer_rs.id <> target_rs.id
+         AND (newer_rs.created_at, newer_rs.id) > (target_rs.created_at, target_rs.id)
+     ) AS exists`,
+    [repositoryId, snapshotId],
+  );
+
+  return result.rows[0]?.exists === true;
+}
+
+/**
+ * Returns true if a newer snapshot for the same repository already has a completed AnalysisRun.
+ * Prevents delayed out-of-order analysis jobs for older snapshots from superseding newer ones.
+ */
+export async function hasNewerCompletedAnalysisRunForSnapshot(
+  pool: pg.Pool,
+  organizationId: string,
+  repositoryId: string,
+  snapshotId: string,
+): Promise<boolean> {
+  if (!UUID_REGEX.test(repositoryId) || !UUID_REGEX.test(snapshotId)) {
+    return false;
+  }
+
+  return withTenant(pool, organizationId, async (client) => {
+    return hasNewerCompletedAnalysisRunForSnapshotTx(
+      client,
+      repositoryId,
+      snapshotId,
+    );
+  });
+}
+
+export async function updateAnalysisRunStatusTx(
+  client: pg.PoolClient,
+  analysisRunId: string,
+  status: AnalysisRunStatus,
+  completedAt?: Date | null,
+  coverageSummary?: Record<string, unknown>,
+): Promise<AnalysisRun | null> {
+  if (!UUID_REGEX.test(analysisRunId)) {
+    return null;
+  }
+  const result = await client.query<AnalysisRunRow>(
+    `UPDATE analysis_runs
+     SET status = $2,
+         completed_at = COALESCE($3, completed_at),
+         coverage_summary = COALESCE($4::jsonb, coverage_summary)
+     WHERE id = $1::uuid
+     RETURNING id, snapshot_id, status, parser_versions, started_at, completed_at, coverage_summary, created_at`,
+    [
+      analysisRunId,
+      status,
+      completedAt ?? null,
+      coverageSummary ? JSON.stringify(coverageSummary) : null,
+    ],
+  );
+  const row = result.rows[0];
+  return row === undefined ? null : mapAnalysisRunRow(row);
+}
+
 export async function updateAnalysisRunStatus(
   pool: pg.Pool,
   organizationId: string,
@@ -253,22 +472,13 @@ export async function updateAnalysisRunStatus(
     return null;
   }
   return withTenant(pool, organizationId, async (client) => {
-    const result = await client.query<AnalysisRunRow>(
-      `UPDATE analysis_runs
-       SET status = $2,
-           completed_at = COALESCE($3, completed_at),
-           coverage_summary = COALESCE($4::jsonb, coverage_summary)
-       WHERE id = $1::uuid
-       RETURNING id, snapshot_id, status, parser_versions, started_at, completed_at, coverage_summary, created_at`,
-      [
-        analysisRunId,
-        status,
-        completedAt ?? null,
-        coverageSummary ? JSON.stringify(coverageSummary) : null,
-      ],
+    return updateAnalysisRunStatusTx(
+      client,
+      analysisRunId,
+      status,
+      completedAt,
+      coverageSummary,
     );
-    const row = result.rows[0];
-    return row === undefined ? null : mapAnalysisRunRow(row);
   });
 }
 
@@ -751,6 +961,12 @@ export interface PersistGraphBuildInput {
   evidence: readonly CreateEvidenceInput[];
   previousAnalysisRunId?: string | null | undefined;
   emitEvent?: boolean | undefined;
+  completeAnalysisRun?:
+    | {
+        readonly completedAt?: Date | undefined;
+        readonly coverageSummary?: Record<string, unknown> | undefined;
+      }
+    | undefined;
 }
 
 export interface PersistGraphBuildResult {
@@ -759,16 +975,10 @@ export interface PersistGraphBuildResult {
   evidence: EvidenceRecord[];
   diff?: GraphDiff | undefined;
   event?: FluxoraEvent<GraphUpdatedPayload> | undefined;
+  completedAnalysisRun?: AnalysisRun | undefined;
 }
 
-/**
- * Atomically persists nodes, edges, and evidence inside a single database transaction.
- * Computes deterministic graph diff and creates transactional graph.updated event.
- */
-export async function persistGraphBuild(
-  pool: pg.Pool,
-  input: PersistGraphBuildInput,
-): Promise<PersistGraphBuildResult> {
+function assertPersistGraphBuildInput(input: PersistGraphBuildInput): void {
   if (
     !UUID_REGEX.test(input.organizationId) ||
     !UUID_REGEX.test(input.analysisRunId)
@@ -802,158 +1012,211 @@ export async function persistGraphBuild(
       );
     }
   }
+}
+
+/**
+ * Persists nodes, edges, evidence, optional AnalysisRun completion, and optional
+ * `graph.updated` outbox event using an existing tenant-scoped transaction client.
+ */
+export async function persistGraphBuildTx(
+  client: pg.PoolClient,
+  input: PersistGraphBuildInput,
+): Promise<PersistGraphBuildResult> {
+  assertPersistGraphBuildInput(input);
+
+  // 0. Compute diff against previous graph state
+  const { previousRunId, state: prevState } =
+    await resolvePreviousGraphStateTx(
+      client,
+      input.organizationId,
+      input.analysisRunId,
+      input.previousAnalysisRunId,
+    );
+  const diff = computeGraphDiff(prevState, {
+    nodes: input.nodes,
+    edges: input.edges,
+  });
+
+  // 1. Insert Nodes
+  const nodes: GraphNode[] = [];
+  for (const nodeInput of input.nodes) {
+    const metadata = nodeInput.metadata ?? {};
+    const confidence = nodeInput.confidence ?? 1.0;
+
+    const query =
+      nodeInput.id === undefined
+        ? `INSERT INTO graph_nodes (analysis_run_id, canonical_id, node_type, name, path, metadata, confidence)
+         VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7)
+         ON CONFLICT (analysis_run_id, canonical_id) DO UPDATE
+           SET name = EXCLUDED.name, metadata = EXCLUDED.metadata, confidence = EXCLUDED.confidence
+         RETURNING id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at`
+        : `INSERT INTO graph_nodes (id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence)
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8)
+         ON CONFLICT (analysis_run_id, canonical_id) DO UPDATE
+           SET name = EXCLUDED.name, metadata = EXCLUDED.metadata, confidence = EXCLUDED.confidence
+         RETURNING id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at`;
+
+    const params =
+      nodeInput.id === undefined
+        ? [
+            nodeInput.analysisRunId,
+            nodeInput.canonicalId.trim(),
+            nodeInput.nodeType.trim(),
+            nodeInput.name.trim(),
+            nodeInput.path ? nodeInput.path.trim() : null,
+            JSON.stringify(metadata),
+            confidence,
+          ]
+        : [
+            nodeInput.id,
+            nodeInput.analysisRunId,
+            nodeInput.canonicalId.trim(),
+            nodeInput.nodeType.trim(),
+            nodeInput.name.trim(),
+            nodeInput.path ? nodeInput.path.trim() : null,
+            JSON.stringify(metadata),
+            confidence,
+          ];
+
+    const res = await client.query<GraphNodeRow>(query, params);
+    if (res.rows[0]) {
+      nodes.push(mapGraphNodeRow(res.rows[0]));
+    }
+  }
+
+  // 2. Insert Edges
+  const edges: GraphEdge[] = [];
+  for (const edgeInput of input.edges) {
+    const metadata = edgeInput.metadata ?? {};
+    const confidence = edgeInput.confidence ?? 1.0;
+    const provenance = edgeInput.provenance ?? "static-analysis";
+
+    const query =
+      edgeInput.id === undefined
+        ? `INSERT INTO graph_edges (analysis_run_id, source_node_id, target_node_id, edge_type, canonical_id, metadata, confidence, provenance)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::jsonb, $7, $8)
+         ON CONFLICT (analysis_run_id, source_node_id, target_node_id, edge_type) DO UPDATE
+           SET metadata = EXCLUDED.metadata, confidence = EXCLUDED.confidence, provenance = EXCLUDED.provenance
+         RETURNING id, analysis_run_id, source_node_id, target_node_id, edge_type, canonical_id, metadata, confidence, provenance, created_at`
+        : `INSERT INTO graph_edges (id, analysis_run_id, source_node_id, target_node_id, edge_type, canonical_id, metadata, confidence, provenance)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7::jsonb, $8, $9)
+         ON CONFLICT (analysis_run_id, source_node_id, target_node_id, edge_type) DO UPDATE
+           SET metadata = EXCLUDED.metadata, confidence = EXCLUDED.confidence, provenance = EXCLUDED.provenance
+         RETURNING id, analysis_run_id, source_node_id, target_node_id, edge_type, canonical_id, metadata, confidence, provenance, created_at`;
+
+    const params =
+      edgeInput.id === undefined
+        ? [
+            edgeInput.analysisRunId,
+            edgeInput.sourceNodeId,
+            edgeInput.targetNodeId,
+            edgeInput.edgeType.trim(),
+            edgeInput.canonicalId ? edgeInput.canonicalId.trim() : null,
+            JSON.stringify(metadata),
+            confidence,
+            provenance,
+          ]
+        : [
+            edgeInput.id,
+            nodeIdParam(edgeInput.analysisRunId),
+            edgeInput.sourceNodeId,
+            edgeInput.targetNodeId,
+            edgeInput.edgeType.trim(),
+            edgeInput.canonicalId ? edgeInput.canonicalId.trim() : null,
+            JSON.stringify(metadata),
+            confidence,
+            provenance,
+          ];
+
+    const res = await client.query<GraphEdgeRow>(query, params);
+    if (res.rows[0]) {
+      edges.push(mapGraphEdgeRow(res.rows[0]));
+    }
+  }
+
+  // 3. Insert Evidence via EvidenceWriter
+  const evidence = await EvidenceWriter.writeEvidenceBatchTx(client, input.evidence);
+
+  // 4. Optionally mark AnalysisRun completed in the same transaction
+  let completedAnalysisRun: AnalysisRun | undefined;
+  if (input.completeAnalysisRun !== undefined) {
+    const updatedRun = await updateAnalysisRunStatusTx(
+      client,
+      input.analysisRunId,
+      "completed",
+      input.completeAnalysisRun.completedAt ?? new Date(),
+      input.completeAnalysisRun.coverageSummary,
+    );
+    if (updatedRun === null) {
+      throw new AnalysisRunValidationError(
+        `AnalysisRun ${input.analysisRunId} not found during atomic completion.`,
+      );
+    }
+    completedAnalysisRun = updatedRun;
+  }
+
+  // 5. Optionally emit graph.updated event in the same transaction
+  let event: FluxoraEvent<GraphUpdatedPayload> | undefined;
+  if (input.emitEvent !== false) {
+    const { repositoryId, commitSha } =
+      await resolveAnalysisRunCorrelationTx(client, input.analysisRunId);
+
+    const payload: GraphUpdatedPayload = {
+      organizationId: input.organizationId,
+      organization_id: input.organizationId,
+      analysisRunId: input.analysisRunId,
+      analysis_run_id: input.analysisRunId,
+      ...(repositoryId !== undefined
+        ? { repositoryId, repository_id: repositoryId }
+        : {}),
+      ...(commitSha !== undefined
+        ? { commitSha, commit_sha: commitSha }
+        : {}),
+      previousAnalysisRunId: previousRunId,
+      previous_analysis_run_id: previousRunId,
+      summary: diff.summary,
+      diff,
+    };
+
+    const idempotencyKey = graphUpdatedIdempotencyKey(
+      input.analysisRunId,
+      previousRunId,
+    );
+
+    event = await createEventClient<GraphUpdatedPayload>(client, {
+      organizationId: input.organizationId,
+      type: GRAPH_UPDATED_EVENT_TYPE,
+      idempotencyKey,
+      payload,
+    });
+  }
+
+  return {
+    nodes,
+    edges,
+    evidence,
+    diff,
+    event,
+    ...(completedAnalysisRun !== undefined ? { completedAnalysisRun } : {}),
+  };
+}
+
+function nodeIdParam(id: string): string {
+  return id;
+}
+
+/**
+ * Atomically persists nodes, edges, and evidence inside a single database transaction.
+ * Computes deterministic graph diff and creates transactional graph.updated event.
+ */
+export async function persistGraphBuild(
+  pool: pg.Pool,
+  input: PersistGraphBuildInput,
+): Promise<PersistGraphBuildResult> {
+  assertPersistGraphBuildInput(input);
 
   return withTenant(pool, input.organizationId, async (client) => {
-    // 0. Compute diff against previous graph state
-    const { previousRunId, state: prevState } =
-      await resolvePreviousGraphStateTx(
-        client,
-        input.organizationId,
-        input.analysisRunId,
-        input.previousAnalysisRunId,
-      );
-    const diff = computeGraphDiff(prevState, {
-      nodes: input.nodes,
-      edges: input.edges,
-    });
-
-    // 1. Insert Nodes
-    const nodes: GraphNode[] = [];
-    for (const nodeInput of input.nodes) {
-      const metadata = nodeInput.metadata ?? {};
-      const confidence = nodeInput.confidence ?? 1.0;
-
-      const query =
-        nodeInput.id === undefined
-          ? `INSERT INTO graph_nodes (analysis_run_id, canonical_id, node_type, name, path, metadata, confidence)
-           VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7)
-           ON CONFLICT (analysis_run_id, canonical_id) DO UPDATE
-             SET name = EXCLUDED.name, metadata = EXCLUDED.metadata, confidence = EXCLUDED.confidence
-           RETURNING id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at`
-          : `INSERT INTO graph_nodes (id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence)
-           VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8)
-           ON CONFLICT (analysis_run_id, canonical_id) DO UPDATE
-             SET name = EXCLUDED.name, metadata = EXCLUDED.metadata, confidence = EXCLUDED.confidence
-           RETURNING id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at`;
-
-      const params =
-        nodeInput.id === undefined
-          ? [
-              nodeInput.analysisRunId,
-              nodeInput.canonicalId.trim(),
-              nodeInput.nodeType.trim(),
-              nodeInput.name.trim(),
-              nodeInput.path ? nodeInput.path.trim() : null,
-              JSON.stringify(metadata),
-              confidence,
-            ]
-          : [
-              nodeInput.id,
-              nodeInput.analysisRunId,
-              nodeInput.canonicalId.trim(),
-              nodeInput.nodeType.trim(),
-              nodeInput.name.trim(),
-              nodeInput.path ? nodeInput.path.trim() : null,
-              JSON.stringify(metadata),
-              confidence,
-            ];
-
-      const res = await client.query<GraphNodeRow>(query, params);
-      if (res.rows[0]) {
-        nodes.push(mapGraphNodeRow(res.rows[0]));
-      }
-    }
-
-    // 2. Insert Edges
-    const edges: GraphEdge[] = [];
-    for (const edgeInput of input.edges) {
-      const metadata = edgeInput.metadata ?? {};
-      const confidence = edgeInput.confidence ?? 1.0;
-      const provenance = edgeInput.provenance ?? "static-analysis";
-
-      const query =
-        edgeInput.id === undefined
-          ? `INSERT INTO graph_edges (analysis_run_id, source_node_id, target_node_id, edge_type, canonical_id, metadata, confidence, provenance)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::jsonb, $7, $8)
-           ON CONFLICT (analysis_run_id, source_node_id, target_node_id, edge_type) DO UPDATE
-             SET metadata = EXCLUDED.metadata, confidence = EXCLUDED.confidence, provenance = EXCLUDED.provenance
-           RETURNING id, analysis_run_id, source_node_id, target_node_id, edge_type, canonical_id, metadata, confidence, provenance, created_at`
-          : `INSERT INTO graph_edges (id, analysis_run_id, source_node_id, target_node_id, edge_type, canonical_id, metadata, confidence, provenance)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7::jsonb, $8, $9)
-           ON CONFLICT (analysis_run_id, source_node_id, target_node_id, edge_type) DO UPDATE
-             SET metadata = EXCLUDED.metadata, confidence = EXCLUDED.confidence, provenance = EXCLUDED.provenance
-           RETURNING id, analysis_run_id, source_node_id, target_node_id, edge_type, canonical_id, metadata, confidence, provenance, created_at`;
-
-      const params =
-        edgeInput.id === undefined
-          ? [
-              edgeInput.analysisRunId,
-              edgeInput.sourceNodeId,
-              edgeInput.targetNodeId,
-              edgeInput.edgeType.trim(),
-              edgeInput.canonicalId ? edgeInput.canonicalId.trim() : null,
-              JSON.stringify(metadata),
-              confidence,
-              provenance,
-            ]
-          : [
-              edgeInput.id,
-              edgeInput.analysisRunId,
-              edgeInput.sourceNodeId,
-              edgeInput.targetNodeId,
-              edgeInput.edgeType.trim(),
-              edgeInput.canonicalId ? edgeInput.canonicalId.trim() : null,
-              JSON.stringify(metadata),
-              confidence,
-              provenance,
-            ];
-
-      const res = await client.query<GraphEdgeRow>(query, params);
-      if (res.rows[0]) {
-        edges.push(mapGraphEdgeRow(res.rows[0]));
-      }
-    }
-
-    // 3. Insert Evidence via EvidenceWriter
-    const evidence = await EvidenceWriter.writeEvidenceBatchTx(client, input.evidence);
-
-    // 4. Optionally emit graph.updated event in the same transaction
-    let event: FluxoraEvent<GraphUpdatedPayload> | undefined;
-    if (input.emitEvent !== false) {
-      const { repositoryId, commitSha } =
-        await resolveAnalysisRunCorrelationTx(client, input.analysisRunId);
-
-      const payload: GraphUpdatedPayload = {
-        organizationId: input.organizationId,
-        organization_id: input.organizationId,
-        analysisRunId: input.analysisRunId,
-        analysis_run_id: input.analysisRunId,
-        ...(repositoryId !== undefined
-          ? { repositoryId, repository_id: repositoryId }
-          : {}),
-        ...(commitSha !== undefined
-          ? { commitSha, commit_sha: commitSha }
-          : {}),
-        previousAnalysisRunId: previousRunId,
-        previous_analysis_run_id: previousRunId,
-        summary: diff.summary,
-        diff,
-      };
-
-      const idempotencyKey = graphUpdatedIdempotencyKey(
-        input.analysisRunId,
-        previousRunId,
-      );
-
-      event = await createEventClient<GraphUpdatedPayload>(client, {
-        organizationId: input.organizationId,
-        type: GRAPH_UPDATED_EVENT_TYPE,
-        idempotencyKey,
-        payload,
-      });
-    }
-
-    return { nodes, edges, evidence, diff, event };
+    return persistGraphBuildTx(client, input);
   });
 }
 

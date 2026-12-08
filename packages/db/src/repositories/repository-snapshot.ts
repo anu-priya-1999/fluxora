@@ -1,7 +1,12 @@
 import type { RepositorySnapshot } from "@fluxora/shared-types";
+import {
+  REPOSITORY_ANALYZE_JOB_TYPE,
+  repositoryAnalyzeIdempotencyKey,
+} from "@fluxora/shared-types";
 import type pg from "pg";
 
 import { withTenant } from "../tenant.ts";
+import { enqueueJobTx } from "./job.ts";
 
 const WRITE_SAVEPOINT = "fluxora_repository_snapshot_write";
 const GIT_SHA = /^[0-9a-f]{40}$/;
@@ -59,36 +64,72 @@ const SNAPSHOT_COLUMNS = `
   created_at
 `;
 
+async function createRepositorySnapshotTx(
+  client: pg.PoolClient,
+  input: CreateRepositorySnapshotInput,
+): Promise<RepositorySnapshot> {
+  try {
+    return await writeWithSavepoint(client, () => insertSnapshot(client, input));
+  } catch (error) {
+    if (!isUniqueViolation(error)) {
+      throw error;
+    }
+
+    const existing = await selectSnapshotByCommitSha(
+      client,
+      input.repositoryId,
+      input.commitSha,
+    );
+
+    if (existing === null) {
+      throw new RepositorySnapshotImmutableError();
+    }
+
+    if (!sameSnapshotPayload(existing, input)) {
+      throw new RepositorySnapshotImmutableError();
+    }
+
+    return existing;
+  }
+}
+
 export async function createRepositorySnapshot(
   pool: pg.Pool,
   input: CreateRepositorySnapshotInput,
 ): Promise<RepositorySnapshot> {
   assertCreateInput(input);
 
+  return withTenant(pool, input.organizationId, async (client) =>
+    createRepositorySnapshotTx(client, input),
+  );
+}
+
+/**
+ * Atomically persists an immutable RepositorySnapshot (or replays an identical existing one)
+ * and enqueues a durable `repository.analyze` job in the same tenant-scoped transaction.
+ */
+export async function createRepositorySnapshotAndEnqueueAnalysis(
+  pool: pg.Pool,
+  input: CreateRepositorySnapshotInput,
+): Promise<RepositorySnapshot> {
+  assertCreateInput(input);
+
   return withTenant(pool, input.organizationId, async (client) => {
-    try {
-      return await writeWithSavepoint(client, () => insertSnapshot(client, input));
-    } catch (error) {
-      if (!isUniqueViolation(error)) {
-        throw error;
-      }
-
-      const existing = await selectSnapshotByCommitSha(
-        client,
-        input.repositoryId,
-        input.commitSha,
-      );
-
-      if (existing === null) {
-        throw new RepositorySnapshotImmutableError();
-      }
-
-      if (!sameSnapshotPayload(existing, input)) {
-        throw new RepositorySnapshotImmutableError();
-      }
-
-      return existing;
-    }
+    const snapshot = await createRepositorySnapshotTx(client, input);
+    await enqueueJobTx(client, {
+      organizationId: input.organizationId,
+      type: REPOSITORY_ANALYZE_JOB_TYPE,
+      idempotencyKey: repositoryAnalyzeIdempotencyKey(
+        snapshot.repositoryId,
+        snapshot.id,
+      ),
+      payload: {
+        repositoryId: snapshot.repositoryId,
+        snapshotId: snapshot.id,
+        commitSha: snapshot.commitSha,
+      },
+    });
+    return snapshot;
   });
 }
 

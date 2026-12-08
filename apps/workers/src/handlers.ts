@@ -3,6 +3,7 @@ import {
   CHAT_QUERY_JOB_TYPE,
   PULL_REQUEST_IMPACT_ANALYSIS_JOB_TYPE,
   PULL_REQUEST_WEBHOOK_JOB_TYPE,
+  REPOSITORY_ANALYZE_JOB_TYPE,
   REPOSITORY_INGEST_JOB_TYPE,
   SIMULATION_NARRATION_JOB_TYPE,
   TELEMETRY_ENRICH_JOB_TYPE,
@@ -13,6 +14,10 @@ import {
   createProductionIngestDependencies,
   createRepositoryIngestHandler,
 } from "./ingest/handler.ts";
+import {
+  createProductionAnalyzeDependencies,
+  createRepositoryAnalyzeHandler,
+} from "./analyze/handler.ts";
 import {
   createProductionPullRequestDependencies,
   createPullRequestWebhookHandler,
@@ -66,6 +71,7 @@ export const telemetryEnrichJobHandler: JobHandler =
 
 export function createDefaultJobHandlers(options?: {
   ingestHandler?: JobHandler;
+  analyzeHandler?: JobHandler;
   pullRequestWebhookHandler?: JobHandler;
   pullRequestImpactAnalysisHandler?: JobHandler;
   simulationNarrationHandler?: JobHandler;
@@ -77,6 +83,9 @@ export function createDefaultJobHandlers(options?: {
     [REPOSITORY_INGEST_JOB_TYPE]:
       options?.ingestHandler ??
       createRepositoryIngestHandler(createProductionIngestDependencies()),
+    [REPOSITORY_ANALYZE_JOB_TYPE]:
+      options?.analyzeHandler ??
+      createRepositoryAnalyzeHandler(createProductionAnalyzeDependencies()),
     [PULL_REQUEST_WEBHOOK_JOB_TYPE]:
       options?.pullRequestWebhookHandler ??
       createPullRequestWebhookHandler(createProductionPullRequestDependencies()),

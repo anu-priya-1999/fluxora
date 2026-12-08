@@ -336,7 +336,7 @@ export function resolveModuleSpecifier(
 /**
  * Raw extracted syntactic reference before cross-file resolution.
  */
-interface RawModuleReference {
+export interface RawModuleReference {
   readonly specifier: string | null; // null if dynamic expression cannot be statically resolved
   readonly referenceKind: RepositoryModuleReferenceKind;
   readonly importKind: RepositoryModuleImportKind;
@@ -605,29 +605,67 @@ function buildEdgeId(
   return `${sourceFile}->${targetOrSpecifier}#${edgeKind}:${offset}`;
 }
 
-/**
- * Extracts the full import/export graph for a repository snapshot.
- *
- * Deterministic, reproducible, static-analysis-only, non-evaluating.
- */
-export function extractRepositoryModuleGraph(
-  input: RepositoryModuleGraphInput,
-): RepositoryModuleGraph {
-  const { files, rootDir = "/repo", tsconfigPath = "tsconfig.json" } = input;
+export interface FileRawModuleExtractionResult {
+  readonly references: readonly RawModuleReference[];
+  readonly diagnostics: readonly RepositoryModuleGraphDiagnostic[];
+}
 
+/**
+ * Parses a single source file and extracts its raw syntactic import/export references.
+ */
+export function extractFileRawModuleReferences(
+  filePath: string,
+  sourceText: string,
+): FileRawModuleExtractionResult {
+  const scriptKind = getScriptKindForPath(filePath);
+  let sourceFile: ts.SourceFile;
+  try {
+    sourceFile = ts.createSourceFile(
+      filePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      scriptKind,
+    );
+  } catch (err) {
+    return {
+      references: [],
+      diagnostics: [
+        {
+          file: filePath,
+          message: err instanceof Error ? err.message : String(err),
+          severity: "error",
+        },
+      ],
+    };
+  }
+
+  return extractRawModuleReferences(sourceFile, filePath);
+}
+
+/**
+ * Resolves pre-extracted per-file raw module references against the full snapshot
+ * and assembles the deterministic RepositoryModuleGraph.
+ */
+export function assembleRepositoryModuleGraph(input: {
+  readonly files: SnapshotFileMap;
+  readonly filesAnalyzed: readonly string[];
+  readonly rawReferencesByFile: ReadonlyMap<string, readonly RawModuleReference[]>;
+  readonly parseDiagnostics?: readonly RepositoryModuleGraphDiagnostic[];
+  readonly rootDir?: string;
+  readonly tsconfigPath?: string;
+}): RepositoryModuleGraph {
+  const {
+    files,
+    rawReferencesByFile,
+    parseDiagnostics = [],
+    rootDir = "/repo",
+    tsconfigPath = "tsconfig.json",
+  } = input;
+
+  const filesAnalyzed = [...input.filesAnalyzed].sort();
   const virtualRootDir = normalizePosixPath(rootDir);
 
-  // 1. Discover all candidate source files deterministically
-  const filesAnalyzed: string[] = [];
-  for (const filePath of files.keys()) {
-    const norm = normalizePosixPath(filePath);
-    if (!isIgnoredPath(norm) && isSupportedSymbolFile(norm)) {
-      filesAnalyzed.push(norm);
-    }
-  }
-  filesAnalyzed.sort();
-
-  // 2. Parse tsconfig options from snapshot
   const tsconfigInfo = parseSnapshotTsconfig(files, virtualRootDir, tsconfigPath);
   const host = createSnapshotModuleResolutionHost(files, virtualRootDir);
 
@@ -636,41 +674,13 @@ export function extractRepositoryModuleGraph(
   const externalReferences: RepositoryModuleReference[] = [];
   const unresolvedReferences: RepositoryModuleReference[] = [];
   const unsupportedDynamicReferences: RepositoryModuleReference[] = [];
-  const diagnostics: RepositoryModuleGraphDiagnostic[] = [];
+  const diagnostics: RepositoryModuleGraphDiagnostic[] = [...parseDiagnostics];
 
-  // 3. Analyze each source file
   for (const filePath of filesAnalyzed) {
-    const sourceText = files.get(filePath);
-    if (typeof sourceText !== "string") {
-      continue;
-    }
-
-    const scriptKind = getScriptKindForPath(filePath);
-    let sourceFile: ts.SourceFile;
-    try {
-      sourceFile = ts.createSourceFile(
-        filePath,
-        sourceText,
-        ts.ScriptTarget.Latest,
-        true,
-        scriptKind,
-      );
-    } catch (err) {
-      diagnostics.push({
-        file: filePath,
-        message: err instanceof Error ? err.message : String(err),
-        severity: "error",
-      });
-      continue;
-    }
-
-    const { references: rawRefs, diagnostics: parseDiags } =
-      extractRawModuleReferences(sourceFile, filePath);
-    diagnostics.push(...parseDiags);
+    const rawRefs = rawReferencesByFile.get(filePath) ?? [];
 
     for (const raw of rawRefs) {
       if (raw.specifier === null) {
-        // Non-static dynamic import or require
         const refId = buildReferenceId(
           filePath,
           raw.referenceKind,
@@ -692,7 +702,6 @@ export function extractRepositoryModuleGraph(
         continue;
       }
 
-      // Resolve module specifier
       const resolution = resolveModuleSpecifier(
         raw.specifier,
         filePath,
@@ -751,7 +760,6 @@ export function extractRepositoryModuleGraph(
     }
   }
 
-  // Deterministic sorting of results
   allReferences.sort((a, b) => a.id.localeCompare(b.id));
   internalEdges.sort((a, b) => a.id.localeCompare(b.id));
   externalReferences.sort((a, b) => a.id.localeCompare(b.id));
@@ -772,4 +780,48 @@ export function extractRepositoryModuleGraph(
     unsupportedDynamicReferences,
     diagnostics,
   };
+}
+
+/**
+ * Extracts the full import/export graph for a repository snapshot.
+ *
+ * Deterministic, reproducible, static-analysis-only, non-evaluating.
+ */
+export function extractRepositoryModuleGraph(
+  input: RepositoryModuleGraphInput,
+): RepositoryModuleGraph {
+  const { files, rootDir = "/repo", tsconfigPath = "tsconfig.json" } = input;
+
+  // 1. Discover all candidate source files deterministically
+  const filesAnalyzed: string[] = [];
+  for (const filePath of files.keys()) {
+    const norm = normalizePosixPath(filePath);
+    if (!isIgnoredPath(norm) && isSupportedSymbolFile(norm)) {
+      filesAnalyzed.push(norm);
+    }
+  }
+  filesAnalyzed.sort();
+
+  const rawReferencesByFile = new Map<string, readonly RawModuleReference[]>();
+  const parseDiagnostics: RepositoryModuleGraphDiagnostic[] = [];
+
+  for (const filePath of filesAnalyzed) {
+    const sourceText = files.get(filePath);
+    if (typeof sourceText !== "string") {
+      continue;
+    }
+
+    const extracted = extractFileRawModuleReferences(filePath, sourceText);
+    rawReferencesByFile.set(filePath, extracted.references);
+    parseDiagnostics.push(...extracted.diagnostics);
+  }
+
+  return assembleRepositoryModuleGraph({
+    files,
+    filesAnalyzed,
+    rawReferencesByFile,
+    parseDiagnostics,
+    rootDir,
+    tsconfigPath,
+  });
 }

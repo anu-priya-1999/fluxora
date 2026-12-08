@@ -176,16 +176,39 @@ export async function withWorkerClient<T>(
   return result;
 }
 
+const JOB_COLUMNS = `
+  id,
+  organization_id,
+  type,
+  payload,
+  status,
+  idempotency_key,
+  attempt_count,
+  max_attempts,
+  configured_max_attempts,
+  available_at,
+  locked_at,
+  locked_by,
+  lease_expires_at,
+  last_error,
+  created_at,
+  started_at,
+  completed_at,
+  failed_at
+`;
+
 export async function enqueueJobTx(
   client: pg.PoolClient,
   input: EnqueueJobInput,
 ): Promise<Job> {
   validateEnqueueInput(input);
 
+  const normalizedType = input.type.trim();
+  const normalizedIdempotencyKey = input.idempotencyKey.trim();
   const configuredLimit =
     input.configuredMaxAttempts ?? input.maxAttempts ?? 3;
 
-  const result = await client.query<JobRow>(
+  const insertResult = await client.query<JobRow>(
     `
       INSERT INTO jobs (
         organization_id,
@@ -201,44 +224,42 @@ export async function enqueueJobTx(
         organization_id,
         idempotency_key
       )
-      DO UPDATE SET id = jobs.id
-      RETURNING
-        id,
-        organization_id,
-        type,
-        payload,
-        status,
-        idempotency_key,
-        attempt_count,
-        max_attempts,
-        configured_max_attempts,
-        available_at,
-        locked_at,
-        locked_by,
-        lease_expires_at,
-        last_error,
-        created_at,
-        started_at,
-        completed_at,
-        failed_at
+      DO NOTHING
+      RETURNING ${JOB_COLUMNS}
     `,
     [
       input.organizationId,
-      input.type.trim(),
+      normalizedType,
       input.payload ?? {},
-      input.idempotencyKey.trim(),
+      normalizedIdempotencyKey,
       configuredLimit,
       input.availableAt ?? null,
     ],
   );
 
-  const row = result.rows[0];
-
-  if (row === undefined) {
-    throw new Error("Failed to get job: PostgreSQL returned no row");
+  const insertedRow = insertResult.rows[0];
+  if (insertedRow !== undefined) {
+    return mapJob(insertedRow);
   }
 
-  return mapJob(row);
+  const existingResult = await client.query<JobRow>(
+    `
+      SELECT ${JOB_COLUMNS}
+      FROM jobs
+      WHERE organization_id = $1
+        AND idempotency_key = $2
+    `,
+    [input.organizationId, normalizedIdempotencyKey],
+  );
+
+  const existingRow = existingResult.rows[0];
+  if (existingRow === undefined) {
+    throw new Error(
+      `Failed to enqueue job: conflicting job for organization ${input.organizationId} and idempotency key "${normalizedIdempotencyKey}" could not be read (check tenant context, RLS visibility, or transaction isolation level)`,
+    );
+  }
+
+  return mapJob(existingRow);
 }
 
 export async function enqueueJob(

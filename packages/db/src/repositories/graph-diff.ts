@@ -452,7 +452,7 @@ export async function resolvePreviousGraphStateTx(
        WHERE cur_ar.id = $1::uuid
          AND prev_ar.id <> $1::uuid
          AND prev_ar.status = 'completed'
-       ORDER BY prev_ar.created_at DESC, prev_ar.id DESC
+       ORDER BY prev_rs.created_at DESC, prev_rs.id DESC, prev_ar.completed_at DESC NULLS LAST, prev_ar.created_at DESC, prev_ar.id DESC
        LIMIT 1`,
       [currentAnalysisRunId],
     );

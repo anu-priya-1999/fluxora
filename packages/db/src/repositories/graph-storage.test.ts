@@ -28,6 +28,7 @@ import {
   getGraphEdgeById,
   getGraphNodeByCanonicalId,
   getGraphNodeById,
+  getLatestCompletedAnalysisRunForRepository,
   listAnalysisRuns,
   listEvidenceForAnalysisRun,
   listEvidenceForSubject,
@@ -839,5 +840,68 @@ describe.skipIf(!hasDatabase)("Step 30: Bounded-Depth Recursive-CTE Graph Traver
 
     assert.ok(res.evidence);
     assert.ok(res.evidence.some((e) => e.id === ev1.id));
+  });
+
+  it("13. getLatestCompletedAnalysisRunForRepository returns latest completed run and enforces RLS", async () => {
+    const snap2 = await createRepositorySnapshot(pool, {
+      organizationId: orgA.id,
+      repositoryId: repoA.id,
+      commitSha: "d".repeat(40),
+      ref: "refs/heads/feature",
+      storageUri: "s3://fluxora-test/org-a/repo-a/snap2-step73.tar.gz",
+      sha256: "d".repeat(64),
+      fileCount: 5,
+      sizeBytes: "512",
+    });
+
+    const completedRun = await createAnalysisRun(pool, {
+      organizationId: orgA.id,
+      snapshotId: snap2.id,
+      status: "completed",
+      completedAt: new Date(),
+      parserVersions: { phase3: "1.0.0" },
+    });
+
+    const snap3 = await createRepositorySnapshot(pool, {
+      organizationId: orgA.id,
+      repositoryId: repoA.id,
+      commitSha: "e".repeat(40),
+      ref: "refs/heads/feature-2",
+      storageUri: "s3://fluxora-test/org-a/repo-a/snap3-step73.tar.gz",
+      sha256: "e".repeat(64),
+      fileCount: 5,
+      sizeBytes: "512",
+    });
+
+    await createAnalysisRun(pool, {
+      organizationId: orgA.id,
+      snapshotId: snap3.id,
+      status: "failed",
+      parserVersions: { phase3: "1.0.0" },
+    });
+
+    const latestForRepoA = await getLatestCompletedAnalysisRunForRepository(
+      pool,
+      orgA.id,
+      repoA.id,
+    );
+    assert.ok(latestForRepoA !== null);
+    assert.equal(latestForRepoA.id, completedRun.id);
+    assert.equal(latestForRepoA.status, "completed");
+
+    const excluded = await getLatestCompletedAnalysisRunForRepository(
+      pool,
+      orgA.id,
+      repoA.id,
+      { excludeAnalysisRunId: completedRun.id },
+    );
+    assert.equal(excluded, null);
+
+    const crossTenant = await getLatestCompletedAnalysisRunForRepository(
+      pool,
+      orgB.id,
+      repoA.id,
+    );
+    assert.equal(crossTenant, null);
   });
 });

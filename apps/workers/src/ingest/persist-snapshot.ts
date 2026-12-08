@@ -129,7 +129,9 @@ export async function persistPackagedSnapshot(
     };
 
     try {
-      const snapshot = await input.snapshots.create(createInput);
+      const persistSnapshot =
+        input.snapshots.createAndEnqueueAnalysis ?? input.snapshots.create;
+      const snapshot = await persistSnapshot(createInput);
       if (snapshot.id !== snapshotId && uploaded) {
         await deleteOrphanObject(input.storage, objectKey);
         uploaded = false;

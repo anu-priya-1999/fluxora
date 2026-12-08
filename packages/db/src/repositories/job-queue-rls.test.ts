@@ -6,10 +6,16 @@ import { loadRootEnvFile } from "../cli/env.ts";
 import { closePool, getPool } from "../pool.ts";
 import { runMigrations } from "../migrate/runner.ts";
 import { createOrganization } from "./organization.ts";
+import { createRepository } from "./repository.ts";
+import {
+  createRepositorySnapshotAndEnqueueAnalysis,
+  getRepositorySnapshotById,
+} from "./repository-snapshot.ts";
 import {
   claimNextJob,
   completeJob,
   enqueueJob,
+  enqueueJobTx,
   failJob,
   getJobById,
   JobLeaseLostError,
@@ -162,6 +168,9 @@ async function setupTestRole(pool: pg.Pool): Promise<void> {
   );
   await pool.query(
     `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE jobs TO ${RLS_TEST_ROLE}`,
+  );
+  await pool.query(
+    `GRANT SELECT, INSERT ON TABLE repositories, repository_snapshots TO ${RLS_TEST_ROLE}`,
   );
   await pool.query(
     `GRANT EXECUTE ON FUNCTION public.fluxora_claim_next_job(text, integer) TO ${RLS_TEST_ROLE}`,
@@ -342,6 +351,19 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
     await setupTestRole(pool);
 
+    const workerRoleExists = await pool.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'fluxora_worker') AS exists`,
+    );
+    if (!workerRoleExists.rows[0]?.exists) {
+      throw new Error(
+        "Required least-privilege role fluxora_worker does not exist in PostgreSQL cluster.",
+      );
+    }
+    // Restore default schema USAGE removed by DROP SCHEMA public CASCADE above,
+    // and allow the test connection to SET ROLE fluxora_worker without modifying table grants.
+    await pool.query(`GRANT USAGE ON SCHEMA public TO fluxora_worker`);
+    await pool.query(`GRANT fluxora_worker TO CURRENT_USER`);
+
     orgA = await createOrganization(pool, {
       name: `fluxora-queue-test-a-${suffix}`,
     });
@@ -389,8 +411,16 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       }
 
       try {
+        await pool.query(`REVOKE fluxora_worker FROM CURRENT_USER`);
+      } catch (err) {
+        cleanupErrors.push(new Error(`Failed to revoke fluxora_worker from CURRENT_USER: ${(err as Error).message}`));
+      }
+
+      try {
         await pool.query(`
           REVOKE ALL ON TABLE public.jobs FROM ${RLS_TEST_ROLE};
+          REVOKE ALL ON TABLE public.repositories FROM ${RLS_TEST_ROLE};
+          REVOKE ALL ON TABLE public.repository_snapshots FROM ${RLS_TEST_ROLE};
           REVOKE ALL ON TABLE public.organizations FROM ${RLS_TEST_ROLE};
           REVOKE ALL ON FUNCTION public.fluxora_current_org_id() FROM ${RLS_TEST_ROLE};
           REVOKE ALL ON FUNCTION public.fluxora_claim_next_job(text, integer) FROM ${RLS_TEST_ROLE};
@@ -2135,5 +2165,377 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       () => renewJobLease(job.id, "worker-renew-thief", 30, pool),
       (err: unknown) => err instanceof JobLeaseLostError,
     );
+  });
+
+  async function withWorkerTenantTx<T>(
+    organizationId: string,
+    fn: (client: pg.PoolClient) => Promise<T>,
+  ): Promise<T> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL ROLE fluxora_worker");
+      await client.query("SELECT set_config('app.current_org_id', $1, true)", [
+        organizationId,
+      ]);
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function withWorkerSession<T>(
+    fn: (client: pg.PoolClient) => Promise<T>,
+  ): Promise<T> {
+    const client = await pool.connect();
+    try {
+      await client.query("SET ROLE fluxora_worker");
+      return await fn(client);
+    } finally {
+      try {
+        await client.query("RESET ROLE");
+        client.release();
+      } catch (resetErr) {
+        client.release(resetErr as Error);
+      }
+    }
+  }
+
+  it("fluxora_worker least-privilege: verifies SELECT+INSERT without UPDATE on jobs, idempotent enqueue, non-mutation, RLS, and queue functions", async () => {
+    // 1 & 2. Verify fluxora_worker role properties and exact table/column privileges
+    const privRes = await pool.query<{
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+      has_select: boolean;
+      has_insert: boolean;
+      has_update: boolean;
+      has_delete: boolean;
+      has_update_id: boolean;
+    }>(`
+      SELECT
+        (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = 'fluxora_worker') AS rolsuper,
+        (SELECT rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = 'fluxora_worker') AS rolbypassrls,
+        has_table_privilege('fluxora_worker', 'public.jobs', 'SELECT') AS has_select,
+        has_table_privilege('fluxora_worker', 'public.jobs', 'INSERT') AS has_insert,
+        has_table_privilege('fluxora_worker', 'public.jobs', 'UPDATE') AS has_update,
+        has_table_privilege('fluxora_worker', 'public.jobs', 'DELETE') AS has_delete,
+        has_column_privilege('fluxora_worker', 'public.jobs', 'id', 'UPDATE') AS has_update_id
+    `);
+    const priv = privRes.rows[0]!;
+    assert.equal(priv.rolsuper, false);
+    assert.equal(priv.rolbypassrls, false);
+    assert.equal(priv.has_select, true);
+    assert.equal(priv.has_insert, true);
+    assert.equal(priv.has_update, false);
+    assert.equal(priv.has_delete, false);
+    assert.equal(priv.has_update_id, false);
+
+    // Runtime check: direct UPDATE as fluxora_worker fails with 42501 permission denied
+    await assert.rejects(
+      () =>
+        withWorkerTenantTx(orgA.id, async (client) => {
+          await client.query(`UPDATE public.jobs SET id = id`);
+        }),
+      (err: pg.DatabaseError) => err.code === "42501",
+    );
+
+    const idemKey = `worker-lp-${Date.now()}-${Math.random()}`;
+    const initialPayload = { repositoryId: "repo-lp-1", snapshotId: "snap-lp-1", step: 1 };
+
+    // 3. Initial enqueue succeeds as fluxora_worker
+    const created = await withWorkerTenantTx(orgA.id, (client) =>
+      enqueueJobTx(client, {
+        organizationId: orgA.id,
+        type: "repository.analyze",
+        payload: initialPayload,
+        idempotencyKey: idemKey,
+        maxAttempts: 4,
+      }),
+    );
+    assert.equal(created.organizationId, orgA.id);
+    assert.equal(created.status, "pending");
+    assert.equal(created.attemptCount, 0);
+    assert.equal(created.maxAttempts, 4);
+    assert.equal(created.configuredMaxAttempts, 4);
+    assert.deepEqual(created.payload, initialPayload);
+
+    // 4 & 6. Duplicate enqueue on pending job succeeds without UPDATE and does not mutate fields
+    const dupPending = await withWorkerTenantTx(orgA.id, (client) =>
+      enqueueJobTx(client, {
+        organizationId: orgA.id,
+        type: "repository.ingest",
+        payload: { mutated: true },
+        idempotencyKey: idemKey,
+        maxAttempts: 9,
+        availableAt: new Date("2099-01-01T00:00:00.000Z"),
+      }),
+    );
+    assert.equal(dupPending.id, created.id);
+    assert.equal(dupPending.type, "repository.analyze");
+    assert.deepEqual(dupPending.payload, initialPayload);
+    assert.equal(dupPending.maxAttempts, 4);
+    assert.equal(dupPending.configuredMaxAttempts, 4);
+    assert.equal(dupPending.availableAt.getTime(), created.availableAt.getTime());
+
+    // 10. Claim -> fail -> retry -> re-claim -> complete via fluxora_queue security-definer functions as fluxora_worker
+    await withWorkerSession(async (workerClient) => {
+      const claimed1 = await claimNextJob("worker-lp-1", 30, workerClient);
+      assert.ok(claimed1 !== null);
+      assert.equal(claimed1.id, created.id);
+      assert.equal(claimed1.status, "running");
+      assert.equal(claimed1.attemptCount, 1);
+
+      // 6 (running/leased state). Duplicate enqueue while running preserves lease & attempt state
+      const dupRunning = await withWorkerTenantTx(orgA.id, (client) =>
+        enqueueJobTx(client, {
+          organizationId: orgA.id,
+          type: "repository.analyze",
+          payload: { overwriteAttempt: true },
+          idempotencyKey: idemKey,
+        }),
+      );
+      assert.equal(dupRunning.id, created.id);
+      assert.equal(dupRunning.status, "running");
+      assert.equal(dupRunning.attemptCount, 1);
+      assert.equal(dupRunning.lockedBy, "worker-lp-1");
+      assert.equal(dupRunning.lockedAt?.getTime(), claimed1.lockedAt?.getTime());
+      assert.equal(dupRunning.leaseExpiresAt?.getTime(), claimed1.leaseExpiresAt?.getTime());
+      assert.deepEqual(dupRunning.payload, initialPayload);
+
+      const retried = await retryFailedJob(created.id, "worker-lp-1", 0, "transient error", workerClient);
+      assert.equal(retried.status, "pending");
+      assert.equal(retried.lastError, "transient error");
+
+      const claimed2 = await claimNextJob("worker-lp-2", 30, workerClient);
+      assert.ok(claimed2 !== null);
+      assert.equal(claimed2.id, created.id);
+      assert.equal(claimed2.attemptCount, 2);
+
+      const completed = await completeJob(created.id, "worker-lp-2", workerClient);
+      assert.equal(completed.status, "completed");
+      assert.ok(completed.completedAt !== null);
+
+      // Also verify failJob works via fluxora_queue under fluxora_worker
+      const failTarget = await withWorkerTenantTx(orgA.id, (client) =>
+        enqueueJobTx(client, {
+          organizationId: orgA.id,
+          type: "repository.analyze",
+          idempotencyKey: `${idemKey}-fail`,
+          maxAttempts: 1,
+        }),
+      );
+      const claimedFail = await claimNextJob("worker-lp-fail", 30, workerClient);
+      assert.ok(claimedFail !== null);
+      assert.equal(claimedFail.id, failTarget.id);
+      const failed = await failJob(failTarget.id, "worker-lp-fail", "terminal error", workerClient);
+      assert.equal(failed.status, "dead_letter");
+
+      // 5 & 6. Completed job remains completed and unchanged after duplicate enqueue
+      const dupCompleted = await withWorkerTenantTx(orgA.id, (client) =>
+        enqueueJobTx(client, {
+          organizationId: orgA.id,
+          type: "repository.analyze",
+          payload: { afterComplete: true },
+          idempotencyKey: idemKey,
+          maxAttempts: 1,
+        }),
+      );
+      assert.equal(dupCompleted.id, created.id);
+      assert.equal(dupCompleted.status, "completed");
+      assert.equal(dupCompleted.attemptCount, 2);
+      assert.equal(dupCompleted.maxAttempts, 4);
+      assert.deepEqual(dupCompleted.payload, initialPayload);
+      assert.equal(dupCompleted.completedAt?.getTime(), completed.completedAt?.getTime());
+      assert.equal(dupCompleted.startedAt?.getTime(), completed.startedAt?.getTime());
+      assert.equal(dupCompleted.lockedBy, null);
+      assert.equal(dupCompleted.leaseExpiresAt, null);
+    });
+
+    // 7. Tenant RLS prevents retrieving or inserting another organization's job as fluxora_worker
+    await withWorkerTenantTx(orgB.id, async (client) => {
+      const crossSelect = await client.query(
+        `SELECT id FROM jobs WHERE organization_id = $1 AND idempotency_key = $2`,
+        [orgA.id, idemKey],
+      );
+      assert.equal(crossSelect.rows.length, 0);
+    });
+
+    await assert.rejects(
+      () =>
+        withWorkerTenantTx(orgB.id, (client) =>
+          enqueueJobTx(client, {
+            organizationId: orgA.id,
+            type: "repository.analyze",
+            idempotencyKey: `cross-org-${idemKey}`,
+          }),
+        ),
+      (err: pg.DatabaseError) => err.code === "42501",
+    );
+
+    // Same idempotency key in orgB creates a distinct tenant-isolated job
+    const orgBJob = await withWorkerTenantTx(orgB.id, (client) =>
+      enqueueJobTx(client, {
+        organizationId: orgB.id,
+        type: "repository.analyze",
+        idempotencyKey: idemKey,
+      }),
+    );
+    assert.notEqual(orgBJob.id, created.id);
+    assert.equal(orgBJob.organizationId, orgB.id);
+  });
+
+  it("concurrent duplicate enqueue under READ COMMITTED as fluxora_worker inserts exactly one row and returns the same job ID", async () => {
+    const idemKey = `concurrent-lp-${Date.now()}-${Math.random()}`;
+    const client1 = await pool.connect();
+    const client2 = await pool.connect();
+
+    try {
+      await client1.query("BEGIN");
+      await client1.query("SET LOCAL ROLE fluxora_worker");
+      await client1.query("SELECT set_config('app.current_org_id', $1, true)", [orgA.id]);
+
+      await client2.query("BEGIN");
+      await client2.query("SET LOCAL ROLE fluxora_worker");
+      await client2.query("SELECT set_config('app.current_org_id', $1, true)", [orgA.id]);
+
+      const iso1 = await client1.query<{ transaction_isolation: string }>("SHOW transaction_isolation");
+      const iso2 = await client2.query<{ transaction_isolation: string }>("SHOW transaction_isolation");
+      assert.equal(iso1.rows[0]?.transaction_isolation, "read committed");
+      assert.equal(iso2.rows[0]?.transaction_isolation, "read committed");
+
+      // Transaction 1 inserts first (uncommitted)
+      const job1 = await enqueueJobTx(client1, {
+        organizationId: orgA.id,
+        type: "repository.analyze",
+        payload: { winner: 1 },
+        idempotencyKey: idemKey,
+      });
+
+      // Transaction 2 races concurrently on the same (organization_id, idempotency_key)
+      let tx2Settled = false;
+      const job2Promise = enqueueJobTx(client2, {
+        organizationId: orgA.id,
+        type: "repository.analyze",
+        payload: { winner: 2 },
+        idempotencyKey: idemKey,
+      }).then((job) => {
+        tx2Settled = true;
+        return job;
+      });
+
+      // Wait briefly to confirm tx2 blocks on tx1's uncommitted unique-index entry
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(tx2Settled, false, "tx2 must block until tx1 commits");
+
+      await client1.query("COMMIT");
+      const job2 = await job2Promise;
+      await client2.query("COMMIT");
+
+      assert.equal(job2.id, job1.id);
+      assert.deepEqual(job2.payload, { winner: 1 });
+
+      const countRes = await pool.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM jobs WHERE organization_id = $1 AND idempotency_key = $2`,
+        [orgA.id, idemKey],
+      );
+      assert.equal(countRes.rows[0]?.count, 1);
+    } finally {
+      await client1.query("ROLLBACK").catch(() => {});
+      await client2.query("ROLLBACK").catch(() => {});
+      client1.release();
+      client2.release();
+    }
+  });
+
+  it("snapshot creation and repository.analyze job insertion remain atomic", async () => {
+    const repo = await createRepository(pool, {
+      organizationId: orgA.id,
+      githubRepoId: String(Math.floor(Math.random() * 1_000_000_000) + 10_000),
+      name: `org-a/atomic-snap-${Date.now()}`,
+      defaultBranch: "main",
+      connectionStatus: "pending",
+    });
+
+    const commitSha = "a".repeat(40);
+    const sha256 = "b".repeat(64);
+
+    // 1. Atomic success + idempotent replay
+    const snap1 = await createRepositorySnapshotAndEnqueueAnalysis(pool, {
+      organizationId: orgA.id,
+      repositoryId: repo.id,
+      commitSha,
+      ref: "refs/heads/main",
+      storageUri: `s3://fluxora-test/${orgA.id}/${repo.id}/snap-1.tar.gz`,
+      sha256,
+      fileCount: 3,
+      sizeBytes: "1024",
+    });
+
+    const snap2 = await createRepositorySnapshotAndEnqueueAnalysis(pool, {
+      organizationId: orgA.id,
+      repositoryId: repo.id,
+      commitSha,
+      ref: "refs/heads/main",
+      storageUri: `s3://fluxora-test/${orgA.id}/${repo.id}/snap-1.tar.gz`,
+      sha256,
+      fileCount: 3,
+      sizeBytes: "1024",
+    });
+    assert.equal(snap2.id, snap1.id);
+
+    const jobsRes = await pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM jobs WHERE organization_id = $1 AND idempotency_key = $2`,
+      [orgA.id, `repository.analyze:${repo.id}:${snap1.id}`],
+    );
+    assert.equal(jobsRes.rows[0]?.count, 1);
+
+    // 2. Atomic rollback: if enqueueJobTx fails inside the same transaction, snapshot insert is rolled back
+    const rollbackCommitSha = "c".repeat(40);
+    const rollbackClient = await pool.connect();
+    try {
+      await rollbackClient.query("BEGIN");
+      await rollbackClient.query(`SET LOCAL ROLE ${RLS_TEST_ROLE}`);
+      await rollbackClient.query("SELECT set_config('app.current_org_id', $1, true)", [orgA.id]);
+
+      await rollbackClient.query(
+        `INSERT INTO repository_snapshots (
+           repository_id, commit_sha, ref, storage_uri, sha256, file_count, size_bytes
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          repo.id,
+          rollbackCommitSha,
+          "refs/heads/main",
+          `s3://fluxora-test/${orgA.id}/${repo.id}/snap-rb.tar.gz`,
+          "d".repeat(64),
+          1,
+          "100",
+        ],
+      );
+
+      await assert.rejects(
+        () =>
+          enqueueJobTx(rollbackClient, {
+            organizationId: orgA.id,
+            type: "   ",
+            idempotencyKey: "invalid-tx-enqueue",
+          }),
+        /job type must not be empty/,
+      );
+    } finally {
+      await rollbackClient.query("ROLLBACK").catch(() => {});
+      rollbackClient.release();
+    }
+
+    const rolledBackSnap = await pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM repository_snapshots WHERE repository_id = $1 AND commit_sha = $2`,
+      [repo.id, rollbackCommitSha],
+    );
+    assert.equal(rolledBackSnap.rows[0]?.count, 0);
+    assert.ok((await getRepositorySnapshotById(pool, orgA.id, snap1.id)) !== null);
   });
 });

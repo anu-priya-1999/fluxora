@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { isPoolClient, withWorkerClient } from "./job.ts";
+import { enqueueJobTx, isPoolClient, withWorkerClient } from "./job.ts";
 import { DATABASE_ROLE_ENV } from "../tenant.ts";
 
 describe("PoolClient vs Pool detection (isPoolClient)", () => {
@@ -387,5 +387,102 @@ describe("withWorkerClient execution paths", () => {
         await pool.end();
       }
     });
+  });
+});
+
+describe("enqueueJobTx least-privilege idempotency SQL strategy", () => {
+  const baseRow = {
+    id: "11111111-1111-1111-1111-111111111111",
+    organization_id: "22222222-2222-2222-2222-222222222222",
+    type: "repository.analyze",
+    payload: { repositoryId: "repo-1", snapshotId: "snap-1" },
+    status: "pending",
+    idempotency_key: "repository.analyze:repo-1:snap-1",
+    attempt_count: 0,
+    max_attempts: 3,
+    configured_max_attempts: 3,
+    available_at: new Date("2026-01-01T00:00:00.000Z"),
+    locked_at: null,
+    locked_by: null,
+    lease_expires_at: null,
+    last_error: null,
+    created_at: new Date("2026-01-01T00:00:00.000Z"),
+    started_at: null,
+    completed_at: null,
+    failed_at: null,
+  };
+
+  it("uses ON CONFLICT DO NOTHING RETURNING and skips fallback SELECT when INSERT returns a row", async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [baseRow] });
+    const mockClient = { query } as unknown as pg.PoolClient;
+
+    const job = await enqueueJobTx(mockClient, {
+      organizationId: baseRow.organization_id,
+      type: `  ${baseRow.type}  `,
+      payload: baseRow.payload,
+      idempotencyKey: `  ${baseRow.idempotency_key}  `,
+    });
+
+    assert.equal(job.id, baseRow.id);
+    assert.equal(query.mock.calls.length, 1);
+    const sql = String(query.mock.calls[0]?.[0] ?? "");
+    assert.match(sql, /ON CONFLICT\s*\(\s*organization_id,\s*idempotency_key\s*\)\s*DO NOTHING\s+RETURNING/i);
+    assert.doesNotMatch(sql, /DO UPDATE/i);
+  });
+
+  it("falls back to SELECT by organization_id and idempotency_key on the same client when INSERT returns no row", async () => {
+    const existingCompletedRow = {
+      ...baseRow,
+      status: "completed",
+      attempt_count: 1,
+      completed_at: new Date("2026-01-01T00:05:00.000Z"),
+    };
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [existingCompletedRow] });
+    const mockClient = { query } as unknown as pg.PoolClient;
+
+    const job = await enqueueJobTx(mockClient, {
+      organizationId: baseRow.organization_id,
+      type: baseRow.type,
+      payload: { different: true },
+      idempotencyKey: baseRow.idempotency_key,
+    });
+
+    assert.equal(job.id, existingCompletedRow.id);
+    assert.equal(job.status, "completed");
+    assert.equal(job.attemptCount, 1);
+    assert.deepEqual(job.payload, baseRow.payload);
+    assert.equal(query.mock.calls.length, 2);
+
+    const selectSql = String(query.mock.calls[1]?.[0] ?? "");
+    const selectParams = query.mock.calls[1]?.[1];
+    assert.match(selectSql, /FROM\s+jobs/i);
+    assert.match(selectSql, /WHERE\s+organization_id\s*=\s*\$1\s+AND\s+idempotency_key\s*=\s*\$2/i);
+    assert.deepEqual(selectParams, [baseRow.organization_id, baseRow.idempotency_key]);
+  });
+
+  it("throws a meaningful error when neither INSERT nor fallback SELECT returns a row", async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] });
+    const mockClient = { query } as unknown as pg.PoolClient;
+
+    await assert.rejects(
+      () =>
+        enqueueJobTx(mockClient, {
+          organizationId: baseRow.organization_id,
+          type: baseRow.type,
+          idempotencyKey: baseRow.idempotency_key,
+        }),
+      (err: Error) => {
+        assert.match(err.message, /conflicting job/i);
+        assert.match(err.message, new RegExp(baseRow.organization_id));
+        assert.match(err.message, new RegExp(baseRow.idempotency_key));
+        return true;
+      },
+    );
   });
 });

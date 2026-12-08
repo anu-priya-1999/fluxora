@@ -308,59 +308,75 @@ function analyzeExpressScope(sourceFile: ts.SourceFile): ExpressFileScope {
   };
 }
 
+export interface FileRouteDetectionResult {
+  readonly routes: readonly RepositoryApiRoute[];
+  readonly routers: readonly RepositoryExpressRouter[];
+  readonly diagnostics: readonly RepositoryRouteDiagnostic[];
+}
+
 /**
- * Detects Next.js API Routes and Express Routers statically and deterministically across a snapshot.
+ * Detects Next.js API Routes and Express Routers in a single source file.
  */
-export function detectRepositoryRoutes(
-  input: RepositoryRouteDetectionInput,
-): RepositoryRouteDetectionResult {
+export function detectFileRoutes(
+  relativePath: string,
+  sourceText: string,
+): FileRouteDetectionResult {
   const routes: RepositoryApiRoute[] = [];
   const routers: RepositoryExpressRouter[] = [];
   const diagnostics: RepositoryRouteDiagnostic[] = [];
 
-  // Deterministically sort file paths
-  const sortedFilePaths = Array.from(input.files.keys()).sort();
-
-  for (const relativePath of sortedFilePaths) {
-    if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
-      continue;
-    }
-
-    const sourceText = input.files.get(relativePath) ?? "";
-    const scriptKind = getScriptKindForPath(relativePath);
-
-    let sourceFile: ts.SourceFile;
-    try {
-      sourceFile = ts.createSourceFile(
-        relativePath,
-        sourceText,
-        ts.ScriptTarget.Latest,
-        true,
-        scriptKind,
-      );
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      diagnostics.push({
-        filePath: relativePath,
-        message: `Failed to parse AST for route detection: ${message}`,
-        severity: "error",
-      });
-      continue;
-    }
-
-    // 1. Next.js App Router detection
-    if (isNextAppRouteFile(relativePath)) {
-      detectNextAppRoute(relativePath, sourceFile, routes);
-    }
-
-    // 2. Next.js Pages Router API route detection
-    if (isNextPagesApiRouteFile(relativePath)) {
-      detectNextPagesApiRoute(relativePath, sourceFile, routes);
-    }
-
-    // 3. Express Router & App detection
-    detectExpressRoutesAndRouters(relativePath, sourceFile, routes, routers);
+  if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
+    return { routes, routers, diagnostics };
   }
+
+  const scriptKind = getScriptKindForPath(relativePath);
+
+  let sourceFile: ts.SourceFile;
+  try {
+    sourceFile = ts.createSourceFile(
+      relativePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      scriptKind,
+    );
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    diagnostics.push({
+      filePath: relativePath,
+      message: `Failed to parse AST for route detection: ${message}`,
+      severity: "error",
+    });
+    return { routes, routers, diagnostics };
+  }
+
+  // 1. Next.js App Router detection
+  if (isNextAppRouteFile(relativePath)) {
+    detectNextAppRoute(relativePath, sourceFile, routes);
+  }
+
+  // 2. Next.js Pages Router API route detection
+  if (isNextPagesApiRouteFile(relativePath)) {
+    detectNextPagesApiRoute(relativePath, sourceFile, routes);
+  }
+
+  // 3. Express Router & App detection
+  detectExpressRoutesAndRouters(relativePath, sourceFile, routes, routers);
+
+  return { routes, routers, diagnostics };
+}
+
+/**
+ * Sorts and summarizes assembled per-file route detections into a RepositoryRouteDetectionResult.
+ */
+export function summarizeRepositoryRoutes(
+  routesInput: readonly RepositoryApiRoute[],
+  routersInput: readonly RepositoryExpressRouter[],
+  diagnosticsInput: readonly RepositoryRouteDiagnostic[],
+): RepositoryRouteDetectionResult {
+  const routes = [...routesInput];
+  const routers = [...routersInput];
+  const diagnostics = [...diagnosticsInput];
 
   // Sort routes deterministically: by filePath, then routePath, then HTTP method
   routes.sort((a, b) => {
@@ -419,6 +435,34 @@ export function detectRepositoryRoutes(
     diagnostics,
     counts,
   };
+}
+
+/**
+ * Detects Next.js API Routes and Express Routers statically and deterministically across a snapshot.
+ */
+export function detectRepositoryRoutes(
+  input: RepositoryRouteDetectionInput,
+): RepositoryRouteDetectionResult {
+  const routes: RepositoryApiRoute[] = [];
+  const routers: RepositoryExpressRouter[] = [];
+  const diagnostics: RepositoryRouteDiagnostic[] = [];
+
+  // Deterministically sort file paths
+  const sortedFilePaths = Array.from(input.files.keys()).sort();
+
+  for (const relativePath of sortedFilePaths) {
+    if (isIgnoredPath(relativePath) || !isSupportedSymbolFile(relativePath)) {
+      continue;
+    }
+
+    const sourceText = input.files.get(relativePath) ?? "";
+    const fileResult = detectFileRoutes(relativePath, sourceText);
+    routes.push(...fileResult.routes);
+    routers.push(...fileResult.routers);
+    diagnostics.push(...fileResult.diagnostics);
+  }
+
+  return summarizeRepositoryRoutes(routes, routers, diagnostics);
 }
 
 /**
