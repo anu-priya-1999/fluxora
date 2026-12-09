@@ -202,14 +202,26 @@ async function resolveNodeInRun(
   const { organizationId, analysisRunId } = ctx.trusted;
 
   if (UUID_REGEX.test(nodeIdentifier)) {
-    const node = await byId(deps.pool, organizationId, nodeIdentifier);
+    const node = await byId(deps.pool, organizationId, nodeIdentifier, {
+      consistency: "eventual",
+      operation: "worker.chat.get_graph_node",
+    });
     if (node && node.analysisRunId === analysisRunId) {
       return node;
     }
     return null;
   }
 
-  return byCanonical(deps.pool, organizationId, analysisRunId, nodeIdentifier);
+  return byCanonical(
+    deps.pool,
+    organizationId,
+    analysisRunId,
+    nodeIdentifier,
+    {
+      consistency: "eventual",
+      operation: "worker.chat.get_graph_node",
+    },
+  );
 }
 
 function normalizeDirection(raw: unknown): TraversalDirection | null {
@@ -321,15 +333,22 @@ async function executeQueryGraph(
   }
 
   const runTraverse = deps.traverseGraph ?? traverseGraph;
-  const traversal: GraphTraversalResult = await runTraverse(deps.pool, {
-    organizationId: ctx.trusted.organizationId,
-    analysisRunId: ctx.trusted.analysisRunId,
-    startNodeId: resolvedNode.id,
-    maxDepth,
-    direction,
-    ...(edgeTypes ? { edgeTypes } : {}),
-    includeEvidence: true,
-  });
+  const traversal: GraphTraversalResult = await runTraverse(
+    deps.pool,
+    {
+      organizationId: ctx.trusted.organizationId,
+      analysisRunId: ctx.trusted.analysisRunId,
+      startNodeId: resolvedNode.id,
+      maxDepth,
+      direction,
+      ...(edgeTypes ? { edgeTypes } : {}),
+      includeEvidence: true,
+    },
+    {
+      consistency: "eventual",
+      operation: "worker.chat.query_graph",
+    },
+  );
 
   const evidenceList = traversal.evidence ?? [];
   const addedEvidenceIds: string[] = [];
@@ -418,6 +437,10 @@ async function executeGetEvidence(
     deps.pool,
     ctx.trusted.organizationId,
     evidenceId.trim(),
+    {
+      consistency: "eventual",
+      operation: "worker.chat.get_evidence",
+    },
   );
 
   // Enforce strict analysis-run and tenant isolation

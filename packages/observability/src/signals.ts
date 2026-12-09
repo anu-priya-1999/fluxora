@@ -181,4 +181,112 @@ export function emitAiGatewayLog(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Database Read-Replica & Query Routing Instruments (Phase 11 - Step 74)
+// ---------------------------------------------------------------------------
+
+const dbQueriesCounter: Counter = meter.createCounter("fluxora.db.queries", {
+  description: "Total number of routed database queries by target and consistency.",
+  unit: "{query}",
+});
+
+const dbQueryLatencyHistogram: Histogram = meter.createHistogram(
+  "fluxora.db.query.latency",
+  {
+    description: "Latency of routed database transactions in milliseconds.",
+    unit: "ms",
+  },
+);
+
+const dbPoolAcquireLatencyHistogram: Histogram = meter.createHistogram(
+  "fluxora.db.pool.acquire.latency",
+  {
+    description: "Pool connection acquisition latency in milliseconds.",
+    unit: "ms",
+  },
+);
+
+const dbReplicaFallbacksCounter: Counter = meter.createCounter(
+  "fluxora.db.replica.fallbacks",
+  {
+    description: "Total number of bounded replica-to-primary fallbacks.",
+    unit: "{fallback}",
+  },
+);
+
+const dbRoutingErrorsCounter: Counter = meter.createCounter(
+  "fluxora.db.routing.errors",
+  {
+    description: "Total number of database routing or connection errors.",
+    unit: "{error}",
+  },
+);
+
+const dbReplicaHealthChecksCounter: Counter = meter.createCounter(
+  "fluxora.db.replica.health_checks",
+  {
+    description: "Total number of read-replica health checks executed.",
+    unit: "{check}",
+  },
+);
+
+export function recordDbQuery(attributes: Attributes = {}): void {
+  dbQueriesCounter.add(1, attributes);
+}
+
+export function recordDbQueryLatency(
+  latencyMs: number,
+  attributes: Attributes = {},
+): void {
+  if (latencyMs >= 0) {
+    dbQueryLatencyHistogram.record(latencyMs, attributes);
+  }
+}
+
+export function recordDbPoolAcquireLatency(
+  latencyMs: number,
+  attributes: Attributes = {},
+): void {
+  if (latencyMs >= 0) {
+    dbPoolAcquireLatencyHistogram.record(latencyMs, attributes);
+  }
+}
+
+export function recordDbReplicaFallback(attributes: Attributes = {}): void {
+  dbReplicaFallbacksCounter.add(1, attributes);
+}
+
+export function recordDbRoutingError(attributes: Attributes = {}): void {
+  dbRoutingErrorsCounter.add(1, attributes);
+}
+
+export function recordDbReplicaHealthCheck(attributes: Attributes = {}): void {
+  dbReplicaHealthChecksCounter.add(1, attributes);
+}
+
+export function emitDbRoutingLog(
+  body: string,
+  severity: "info" | "warn" | "error" = "info",
+  attributes: Attributes = {},
+): void {
+  let severityNumber = SeverityNumber.INFO;
+  let severityText = "INFO";
+
+  if (severity === "warn") {
+    severityNumber = SeverityNumber.WARN;
+    severityText = "WARN";
+  } else if (severity === "error") {
+    severityNumber = SeverityNumber.ERROR;
+    severityText = "ERROR";
+  }
+
+  logger.emit({
+    body,
+    severityNumber,
+    severityText,
+    attributes,
+    eventName: `fluxora.db.routing.${severity}`,
+  });
+}
+
 export { tracer, meter, logger };

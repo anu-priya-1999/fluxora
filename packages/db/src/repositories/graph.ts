@@ -26,6 +26,8 @@ import {
 } from "@fluxora/shared-types";
 import type pg from "pg";
 
+import { assertPrimaryPool } from "../pool.ts";
+import { withRoutedTenantRead, type QueryRoutingOptions } from "../routing.ts";
 import { withTenant } from "../tenant.ts";
 import { createEventClient } from "./event.ts";
 import { EvidenceIntegrityError, EvidenceWriter } from "./evidence-writer.ts";
@@ -146,6 +148,7 @@ export async function createAnalysisRun(
   pool: pg.Pool,
   input: CreateAnalysisRunInput,
 ): Promise<AnalysisRun> {
+  assertPrimaryPool(pool, "createAnalysisRun");
   assertAnalysisRunInput(input);
 
   return withTenant(pool, input.organizationId, async (client) => {
@@ -468,6 +471,7 @@ export async function updateAnalysisRunStatus(
   completedAt?: Date | null,
   coverageSummary?: Record<string, unknown>,
 ): Promise<AnalysisRun | null> {
+  assertPrimaryPool(pool, "updateAnalysisRunStatus");
   if (!UUID_REGEX.test(analysisRunId)) {
     return null;
   }
@@ -490,6 +494,7 @@ export async function createGraphNode(
   pool: pg.Pool,
   input: CreateGraphNodeInput,
 ): Promise<GraphNode> {
+  assertPrimaryPool(pool, "createGraphNode");
   assertGraphNodeInput(input);
   if (input.evidence) {
     EvidenceWriter.assertEvidenceInput(input.evidence);
@@ -556,6 +561,7 @@ export async function batchCreateGraphNodes(
   organizationId: string,
   nodes: readonly CreateGraphNodeInput[],
 ): Promise<GraphNode[]> {
+  assertPrimaryPool(pool, "batchCreateGraphNodes");
   if (nodes.length === 0) {
     return [];
   }
@@ -624,20 +630,30 @@ export async function getGraphNodeById(
   pool: pg.Pool,
   organizationId: string,
   nodeId: string,
+  routing?: QueryRoutingOptions,
 ): Promise<GraphNode | null> {
   if (!UUID_REGEX.test(nodeId)) {
     return null;
   }
-  return withTenant(pool, organizationId, async (client) => {
-    const result = await client.query<GraphNodeRow>(
-      `SELECT id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at
-       FROM graph_nodes
-       WHERE id = $1::uuid`,
-      [nodeId],
-    );
-    const row = result.rows[0];
-    return row === undefined ? null : mapGraphNodeRow(row);
-  });
+  const { result } = await withRoutedTenantRead(
+    pool,
+    organizationId,
+    async (client) => {
+      const result = await client.query<GraphNodeRow>(
+        `SELECT id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at
+         FROM graph_nodes
+         WHERE id = $1::uuid`,
+        [nodeId],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : mapGraphNodeRow(row);
+    },
+    {
+      ...routing,
+      operation: routing?.operation ?? "graph.get_node_by_id",
+    },
+  );
+  return result;
 }
 
 export async function getGraphNodeByCanonicalId(
@@ -645,21 +661,31 @@ export async function getGraphNodeByCanonicalId(
   organizationId: string,
   analysisRunId: string,
   canonicalId: string,
+  routing?: QueryRoutingOptions,
 ): Promise<GraphNode | null> {
   if (!UUID_REGEX.test(analysisRunId) || canonicalId.trim().length === 0) {
     return null;
   }
-  return withTenant(pool, organizationId, async (client) => {
-    const result = await client.query<GraphNodeRow>(
-      `SELECT id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at
-       FROM graph_nodes
-       WHERE analysis_run_id = $1::uuid
-         AND canonical_id = $2`,
-      [analysisRunId, canonicalId.trim()],
-    );
-    const row = result.rows[0];
-    return row === undefined ? null : mapGraphNodeRow(row);
-  });
+  const { result } = await withRoutedTenantRead(
+    pool,
+    organizationId,
+    async (client) => {
+      const result = await client.query<GraphNodeRow>(
+        `SELECT id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at
+         FROM graph_nodes
+         WHERE analysis_run_id = $1::uuid
+           AND canonical_id = $2`,
+        [analysisRunId, canonicalId.trim()],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : mapGraphNodeRow(row);
+    },
+    {
+      ...routing,
+      operation: routing?.operation ?? "graph.get_node_by_canonical_id",
+    },
+  );
+  return result;
 }
 
 export async function listGraphNodes(
@@ -690,6 +716,7 @@ export async function createGraphEdge(
   pool: pg.Pool,
   input: CreateGraphEdgeInput,
 ): Promise<GraphEdge> {
+  assertPrimaryPool(pool, "createGraphEdge");
   assertGraphEdgeInput(input);
   if (input.evidence) {
     EvidenceWriter.assertEvidenceInput(input.evidence);
@@ -759,6 +786,7 @@ export async function batchCreateGraphEdges(
   organizationId: string,
   edges: readonly CreateGraphEdgeInput[],
 ): Promise<GraphEdge[]> {
+  assertPrimaryPool(pool, "batchCreateGraphEdges");
   if (edges.length === 0) {
     return [];
   }
@@ -890,21 +918,31 @@ export async function getEvidenceById(
   pool: pg.Pool,
   organizationId: string,
   evidenceId: string,
+  routing?: QueryRoutingOptions,
 ): Promise<EvidenceRecord | null> {
   if (!UUID_REGEX.test(evidenceId)) {
     return null;
   }
-  return withTenant(pool, organizationId, async (client) => {
-    const result = await client.query<EvidenceRow>(
-      `SELECT id, analysis_run_id, subject_type, subject_id, file_path, symbol_id,
-              line_start, line_end, column_start, column_end, relationship_description, confidence, metadata, created_at
-       FROM evidence
-       WHERE id = $1::uuid`,
-      [evidenceId],
-    );
-    const row = result.rows[0];
-    return row === undefined ? null : mapEvidenceRow(row);
-  });
+  const { result } = await withRoutedTenantRead(
+    pool,
+    organizationId,
+    async (client) => {
+      const result = await client.query<EvidenceRow>(
+        `SELECT id, analysis_run_id, subject_type, subject_id, file_path, symbol_id,
+                line_start, line_end, column_start, column_end, relationship_description, confidence, metadata, created_at
+         FROM evidence
+         WHERE id = $1::uuid`,
+        [evidenceId],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : mapEvidenceRow(row);
+    },
+    {
+      ...routing,
+      operation: routing?.operation ?? "graph.get_evidence_by_id",
+    },
+  );
+  return result;
 }
 
 export async function listEvidenceForSubject(
@@ -1213,6 +1251,7 @@ export async function persistGraphBuild(
   pool: pg.Pool,
   input: PersistGraphBuildInput,
 ): Promise<PersistGraphBuildResult> {
+  assertPrimaryPool(pool, "persistGraphBuild");
   assertPersistGraphBuildInput(input);
 
   return withTenant(pool, input.organizationId, async (client) => {
@@ -1371,6 +1410,7 @@ function isUniqueViolation(error: unknown): boolean {
 export async function traverseGraph(
   pool: pg.Pool,
   options: GraphTraversalOptions,
+  routing?: QueryRoutingOptions,
 ): Promise<GraphTraversalResult> {
   const {
     organizationId,
@@ -1413,52 +1453,60 @@ export async function traverseGraph(
     throw new GraphTraversalValidationError(`Invalid direction: ${direction}`);
   }
 
-  return withTenant(pool, organizationId, async (client) => {
-    // 1. Verify start node exists in current tenant & analysis run
-    const startNodeRes = await client.query<GraphNodeRow>(
-      `SELECT id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at
-       FROM graph_nodes
-       WHERE id = $1::uuid AND analysis_run_id = $2::uuid`,
-      [startNodeId, analysisRunId],
-    );
+  const { result } = await withRoutedTenantRead(
+    pool,
+    organizationId,
+    async (client) => {
+      // 1. Verify start node exists in current tenant & analysis run
+      const startNodeRes = await client.query<GraphNodeRow>(
+        `SELECT id, analysis_run_id, canonical_id, node_type, name, path, metadata, confidence, created_at
+         FROM graph_nodes
+         WHERE id = $1::uuid AND analysis_run_id = $2::uuid`,
+        [startNodeId, analysisRunId],
+      );
 
-    const startNodeRow = startNodeRes.rows[0];
-    if (!startNodeRow) {
-      return {
-        startNode: null,
-        nodes: [],
-        edges: [],
-        maxDepthReached: 0,
-        evidence: includeEvidence ? [] : undefined,
-      };
-    }
-    const startNode = mapGraphNodeRow(startNodeRow);
+      const startNodeRow = startNodeRes.rows[0];
+      if (!startNodeRow) {
+        return {
+          startNode: null,
+          nodes: [],
+          edges: [],
+          maxDepthReached: 0,
+          evidence: includeEvidence ? [] : undefined,
+        };
+      }
+      const startNode = mapGraphNodeRow(startNodeRow);
 
-    if (maxDepth === 0) {
-      const startNodeEvidence = includeEvidence
-        ? await listEvidenceForSubject(
-            pool,
-            organizationId,
-            analysisRunId,
-            "graph_node",
-            startNode.id,
-          )
-        : undefined;
+      if (maxDepth === 0) {
+        let startNodeEvidence: EvidenceRecord[] | undefined;
+        if (includeEvidence) {
+          const evRes = await client.query<EvidenceRow>(
+            `SELECT id, analysis_run_id, subject_type, subject_id, file_path, symbol_id,
+                    line_start, line_end, column_start, column_end, relationship_description, confidence, metadata, created_at
+             FROM evidence
+             WHERE analysis_run_id = $1::uuid
+               AND subject_type = 'graph_node'
+               AND subject_id = $2::uuid
+             ORDER BY created_at ASC, id ASC`,
+            [analysisRunId, startNode.id],
+          );
+          startNodeEvidence = evRes.rows.map(mapEvidenceRow);
+        }
 
-      return {
-        startNode,
-        nodes: [
-          {
-            node: startNode,
-            depth: 0,
-            path: [startNode.id],
-          },
-        ],
-        edges: [],
-        maxDepthReached: 0,
-        evidence: startNodeEvidence,
-      };
-    }
+        return {
+          startNode,
+          nodes: [
+            {
+              node: startNode,
+              depth: 0,
+              path: [startNode.id],
+            },
+          ],
+          edges: [],
+          maxDepthReached: 0,
+          evidence: startNodeEvidence,
+        };
+      }
 
     // 2. Build parameterized recursive CTE
     // Params: $1 = startNodeId, $2 = analysisRunId, $3 = maxDepth, $4 = direction
@@ -1769,5 +1817,10 @@ export async function traverseGraph(
       maxDepthReached,
       evidence,
     };
+  },
+  {
+    ...routing,
+    operation: routing?.operation ?? "graph.traverse",
   });
+  return result;
 }

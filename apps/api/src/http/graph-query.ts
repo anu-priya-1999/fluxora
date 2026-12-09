@@ -192,7 +192,10 @@ export async function handleGraphQuery(
       user.organizationId,
       parsedInput,
     );
-    const traversalResult = await executeTraversal(pool, traversalOptions);
+    const traversalResult = await executeTraversal(pool, traversalOptions, {
+      consistency: "eventual",
+      operation: "api.graph_query",
+    });
 
     if (traversalResult.startNode === null) {
       sendJson(res, 404, {

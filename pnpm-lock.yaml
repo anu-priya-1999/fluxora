@@ -134,6 +134,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@fluxora/observability':
+        specifier: workspace:*
+        version: link:../observability
       '@fluxora/shared-types':
         specifier: workspace:*
         version: link:../shared-types

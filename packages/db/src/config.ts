@@ -1,6 +1,16 @@
 const DATABASE_URL_ENV = "DATABASE_URL";
 const WORKER_DATABASE_URL_ENV = "WORKER_DATABASE_URL";
 const MIGRATOR_DATABASE_URL_ENV = "MIGRATOR_DATABASE_URL";
+const READ_REPLICA_DATABASE_URL_ENV = "READ_REPLICA_DATABASE_URL";
+const READ_REPLICA_MAX_POOL_SIZE_ENV = "READ_REPLICA_MAX_POOL_SIZE";
+const READ_REPLICA_CONNECTION_TIMEOUT_MS_ENV = "READ_REPLICA_CONNECTION_TIMEOUT_MS";
+const READ_REPLICA_IDLE_TIMEOUT_MS_ENV = "READ_REPLICA_IDLE_TIMEOUT_MS";
+
+export const DEFAULT_READ_REPLICA_MAX_POOL_SIZE = 10;
+export const MIN_READ_REPLICA_MAX_POOL_SIZE = 1;
+export const MAX_READ_REPLICA_MAX_POOL_SIZE = 50;
+export const DEFAULT_READ_REPLICA_CONNECTION_TIMEOUT_MS = 5_000;
+export const DEFAULT_READ_REPLICA_IDLE_TIMEOUT_MS = 30_000;
 
 export interface DatabaseUrlFallbackOptions {
   readonly allowDatabaseUrlFallback?: boolean;
@@ -84,5 +94,68 @@ export function getMigratorDatabaseUrl(
 
   throw new Error(
     `${MIGRATOR_DATABASE_URL_ENV} is not set. Configure ${MIGRATOR_DATABASE_URL_ENV} with migration administrator credentials.`,
+  );
+}
+
+function parseBoundedIntEnv(
+  envName: string,
+  defaultValue: number,
+  minValue: number,
+  maxValue: number,
+): number {
+  const raw = process.env[envName];
+  if (raw === undefined || raw.trim().length === 0) {
+    return defaultValue;
+  }
+
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${envName} must be an integer between ${minValue} and ${maxValue}.`);
+  }
+
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < minValue || parsed > maxValue) {
+    throw new Error(`${envName} must be an integer between ${minValue} and ${maxValue}.`);
+  }
+
+  return parsed;
+}
+
+/**
+ * Returns the optional read-replica PostgreSQL connection URL when configured,
+ * or `undefined` when read-replica routing is disabled.
+ */
+export function getReadReplicaDatabaseUrl(): string | undefined {
+  const url = process.env[READ_REPLICA_DATABASE_URL_ENV];
+  if (url === undefined || url.trim().length === 0) {
+    return undefined;
+  }
+  return validatePostgresUrl(url, READ_REPLICA_DATABASE_URL_ENV);
+}
+
+export function getReadReplicaPoolMax(): number {
+  return parseBoundedIntEnv(
+    READ_REPLICA_MAX_POOL_SIZE_ENV,
+    DEFAULT_READ_REPLICA_MAX_POOL_SIZE,
+    MIN_READ_REPLICA_MAX_POOL_SIZE,
+    MAX_READ_REPLICA_MAX_POOL_SIZE,
+  );
+}
+
+export function getReadReplicaConnectionTimeoutMs(): number {
+  return parseBoundedIntEnv(
+    READ_REPLICA_CONNECTION_TIMEOUT_MS_ENV,
+    DEFAULT_READ_REPLICA_CONNECTION_TIMEOUT_MS,
+    100,
+    60_000,
+  );
+}
+
+export function getReadReplicaIdleTimeoutMs(): number {
+  return parseBoundedIntEnv(
+    READ_REPLICA_IDLE_TIMEOUT_MS_ENV,
+    DEFAULT_READ_REPLICA_IDLE_TIMEOUT_MS,
+    1_000,
+    300_000,
   );
 }

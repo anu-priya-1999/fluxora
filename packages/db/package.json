@@ -15,6 +15,7 @@
     "reset": "node --experimental-strip-types src/cli/reset.ts"
   },
   "dependencies": {
+    "@fluxora/observability": "workspace:*",
     "@fluxora/shared-types": "workspace:*",
     "pg": "^8.16.3"
   },

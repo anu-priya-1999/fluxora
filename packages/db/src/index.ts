@@ -1,25 +1,56 @@
 export {
+  DEFAULT_READ_REPLICA_CONNECTION_TIMEOUT_MS,
+  DEFAULT_READ_REPLICA_IDLE_TIMEOUT_MS,
+  DEFAULT_READ_REPLICA_MAX_POOL_SIZE,
   getDatabaseUrl,
   getMigratorDatabaseUrl,
+  getReadReplicaConnectionTimeoutMs,
+  getReadReplicaDatabaseUrl,
+  getReadReplicaIdleTimeoutMs,
+  getReadReplicaPoolMax,
   getWorkerDatabaseUrl,
+  MAX_READ_REPLICA_MAX_POOL_SIZE,
+  MIN_READ_REPLICA_MAX_POOL_SIZE,
   type DatabaseUrlFallbackOptions,
 } from "./config.ts";
 export { loadRootEnvFile } from "./cli/env.ts";
 export {
+  assertPrimaryPool,
+  checkReadReplicaHealth,
   closePool,
   configurePool,
+  configureReadReplicaPool,
   createPool,
+  createReadReplicaPool,
   getConfiguredPoolUrl,
+  getConfiguredReadReplicaPoolUrl,
   getPool,
+  getReadReplicaPool,
+  hasReadReplicaPool,
+  ReplicaWriteForbiddenError,
+  type ReadReplicaHealthStatus,
 } from "./pool.ts";
 export {
   DATABASE_ROLE_ENV,
   localDatabaseRole,
+  localReadReplicaDatabaseRole,
+  READ_REPLICA_DATABASE_ROLE_ENV,
   setTenantOnClient,
   TENANT_SESSION_VARIABLE,
   withTenant,
+  withTenantReadOnly,
+  type TenantOptions,
+  type TenantReadOnlyOptions,
   type TenantScopedCallback,
 } from "./tenant.ts";
+export {
+  isTransientReplicaError,
+  withRoutedTenantRead,
+  type QueryRoutingOptions,
+  type QueryTarget,
+  type ReadConsistency,
+  type RoutedQueryResult,
+} from "./routing.ts";
 export { runMigrations, type RunMigrationsResult } from "./migrate/runner.ts";
 export {
   createOrganization,

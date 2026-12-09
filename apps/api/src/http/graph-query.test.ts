@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { describe, it, beforeAll, afterAll } from "vitest";
 
+import type { QueryRoutingOptions } from "@fluxora/db";
 import type {
   EvidenceRecord,
   GraphEdge,
@@ -148,12 +149,15 @@ function createMockDeps(
 ) {
   const data = createMockData();
   const traversalCalls: GraphTraversalOptions[] = [];
+  const routingCalls: (QueryRoutingOptions | undefined)[] = [];
 
   const mockTraverseGraph = async (
     _pool: unknown,
     options: GraphTraversalOptions,
+    routing?: QueryRoutingOptions,
   ): Promise<GraphTraversalResult> => {
     traversalCalls.push(options);
+    routingCalls.push(routing);
 
     if (options.organizationId !== ORG_A) {
       return {
@@ -309,7 +313,7 @@ function createMockDeps(
     ...overrides,
   };
 
-  return { deps, traversalCalls, data };
+  return { deps, traversalCalls, routingCalls, data };
 }
 
 async function request(
@@ -925,6 +929,47 @@ describe("Step 31 API: POST /api/v1/graph/query verification suite", () => {
         const body2 = expectGraphSuccess(res2.body);
 
         assert.deepEqual(body1, body2);
+      },
+    );
+
+    it(
+      "17. passes eventual-consistency routing options and operation label to traverseGraph",
+      async () => {
+        const local = createMockDeps();
+        const localServer = createApiServer({
+          wsOptions: { autoStartListener: false },
+          graphQueryDeps: local.deps,
+        });
+
+        await new Promise<void>((resolve) => {
+          localServer.listen(0, "127.0.0.1", () => resolve());
+        });
+
+        try {
+          const res = await request(localServer, {
+            method: "POST",
+            path: "/api/v1/graph/query",
+            headers: {
+              authorization: "Bearer valid-token-org-a",
+            },
+            body: {
+              analysis_run_id: RUN_A,
+              start_node_id: NODE_1,
+              max_depth: 1,
+            },
+          });
+
+          assert.equal(res.statusCode, 200);
+          assert.equal(local.routingCalls.length, 1);
+          assert.deepEqual(local.routingCalls[0], {
+            consistency: "eventual",
+            operation: "api.graph_query",
+          });
+        } finally {
+          await new Promise<void>((resolve, reject) => {
+            localServer.close((err) => (err ? reject(err) : resolve()));
+          });
+        }
       },
     );
   },

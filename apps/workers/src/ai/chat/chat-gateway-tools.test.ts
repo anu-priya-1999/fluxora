@@ -362,4 +362,112 @@ describe("Controlled chat tools validation, isolation, and limits", () => {
     expect(third.isError).toBe(true);
     expect(third.content).toContain("simulation_limit_exceeded");
   });
+
+  it("passes eventual-consistency routing options and operation labels for graph read tools", async () => {
+    const ctx = makeToolCtx();
+    const nodeByIdMock = vi.fn().mockResolvedValue({
+      id: NODE_ID,
+      analysisRunId: RUN_ID,
+      canonicalId: "mod:pay",
+      nodeType: "module",
+      name: "pay.ts",
+      metadata: {},
+      confidence: 1,
+      createdAt: new Date(),
+    });
+    const nodeByCanonicalMock = vi.fn().mockResolvedValue({
+      id: NODE_ID,
+      analysisRunId: RUN_ID,
+      canonicalId: "mod:pay",
+      nodeType: "module",
+      name: "pay.ts",
+      metadata: {},
+      confidence: 1,
+      createdAt: new Date(),
+    });
+    const traverseMock = vi.fn().mockResolvedValue({
+      startNode: {
+        id: NODE_ID,
+        analysisRunId: RUN_ID,
+        canonicalId: "mod:pay",
+        nodeType: "module",
+        name: "pay.ts",
+        metadata: {},
+        confidence: 1,
+        createdAt: new Date(),
+      },
+      nodes: [],
+      edges: [],
+      maxDepthReached: 0,
+      evidence: [],
+    });
+    const evidenceMock = vi.fn().mockResolvedValue({
+      id: EVIDENCE_ID,
+      analysisRunId: RUN_ID,
+      subjectType: "graph_edge",
+      subjectId: NODE_ID,
+      filePath: "src/pay.ts",
+      relationshipDescription: "calls gateway",
+      confidence: 1,
+      metadata: {},
+      createdAt: new Date(),
+    });
+
+    const deps: ChatToolDependencies = {
+      pool: fakePool,
+      getGraphNodeById: nodeByIdMock,
+      getGraphNodeByCanonicalId: nodeByCanonicalMock,
+      traverseGraph: traverseMock,
+      getEvidenceById: evidenceMock,
+    };
+
+    const byIdRes = await executeControlledChatTool(
+      "query_graph",
+      { start_node: NODE_ID, direction: "outgoing", max_depth: 1 },
+      ctx,
+      deps,
+    );
+    expect(byIdRes.isError).toBe(false);
+    expect(nodeByIdMock).toHaveBeenCalledTimes(1);
+    expect(nodeByIdMock.mock.calls[0]?.[3]).toEqual({
+      consistency: "eventual",
+      operation: "worker.chat.get_graph_node",
+    });
+    expect(traverseMock).toHaveBeenCalledTimes(1);
+    expect(traverseMock.mock.calls[0]?.[2]).toEqual({
+      consistency: "eventual",
+      operation: "worker.chat.query_graph",
+    });
+
+    const byCanonicalRes = await executeControlledChatTool(
+      "query_graph",
+      { start_node: "mod:pay", direction: "outgoing", max_depth: 1 },
+      ctx,
+      deps,
+    );
+    expect(byCanonicalRes.isError).toBe(false);
+    expect(nodeByCanonicalMock).toHaveBeenCalledTimes(1);
+    expect(nodeByCanonicalMock.mock.calls[0]?.[4]).toEqual({
+      consistency: "eventual",
+      operation: "worker.chat.get_graph_node",
+    });
+    expect(traverseMock).toHaveBeenCalledTimes(2);
+    expect(traverseMock.mock.calls[1]?.[2]).toEqual({
+      consistency: "eventual",
+      operation: "worker.chat.query_graph",
+    });
+
+    const evRes = await executeControlledChatTool(
+      "get_evidence",
+      { evidence_id: EVIDENCE_ID },
+      ctx,
+      deps,
+    );
+    expect(evRes.isError).toBe(false);
+    expect(evidenceMock).toHaveBeenCalledTimes(1);
+    expect(evidenceMock.mock.calls[0]?.[3]).toEqual({
+      consistency: "eventual",
+      operation: "worker.chat.get_evidence",
+    });
+  });
 });

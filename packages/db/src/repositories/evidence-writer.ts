@@ -13,6 +13,7 @@ import type {
 } from "@fluxora/shared-types";
 import type pg from "pg";
 
+import { assertPrimaryPool } from "../pool.ts";
 import { withTenant } from "../tenant.ts";
 import { EvidenceValidationError } from "./graph.ts";
 
@@ -545,6 +546,8 @@ export class EvidenceWriter {
     pool: pg.Pool,
     input: CreateEvidenceInput | BuildEvidenceParams,
   ): Promise<EvidenceRecord> {
+    assertPrimaryPool(pool, "EvidenceWriter.writeEvidence");
+
     const formatted =
       "id" in input && input.id !== undefined
         ? (input as CreateEvidenceInput)
@@ -565,6 +568,8 @@ export class EvidenceWriter {
     organizationId: string,
     records: readonly CreateEvidenceInput[],
   ): Promise<EvidenceRecord[]> {
+    assertPrimaryPool(pool, "EvidenceWriter.writeEvidenceBatch");
+
     if (records.length === 0) return [];
 
     for (const r of records) {
