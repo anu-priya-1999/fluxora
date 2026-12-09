@@ -72,6 +72,10 @@ jobs:
           CREATE ROLE fluxora_worker
             LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
             PASSWORD 'fluxora_worker_ci_password';
+
+          CREATE ROLE fluxora_read_replica
+            LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION
+            PASSWORD 'fluxora_read_replica_ci_password';
           SQL
 
       - name: Migrate database
