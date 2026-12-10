@@ -32,6 +32,7 @@ import {
   getClerkGithubIdentity,
   type ClerkGithubIdentity,
 } from "../auth/clerk.ts";
+import { hasAllowedRole, MUTATION_ROLES, READ_ROLES } from "../auth/rbac.ts";
 import { redactForLog } from "../github/redact.ts";
 import {
   ImpactRequestValidationError,
@@ -192,6 +193,15 @@ export async function handleAnalyzePullRequestImpact(
     });
 
     user = await getUser(pool, provisioned.organizationId, provisioned.id);
+    if (!hasAllowedRole(user.role, MUTATION_ROLES)) {
+      sendJson(res, 403, {
+        error: {
+          code: "insufficient_role",
+          message: "Insufficient role to trigger impact analysis.",
+        },
+      });
+      return;
+    }
   } catch (error) {
     if (error instanceof UserNotFoundError) {
       sendJson(res, 403, {
@@ -390,6 +400,15 @@ export async function handleGetImpactAnalysis(
     });
 
     user = await getUser(pool, provisioned.organizationId, provisioned.id);
+    if (!hasAllowedRole(user.role, READ_ROLES)) {
+      sendJson(res, 403, {
+        error: {
+          code: "insufficient_role",
+          message: "Insufficient role to view impact analysis.",
+        },
+      });
+      return;
+    }
   } catch (error) {
     if (error instanceof UserNotFoundError) {
       sendJson(res, 403, {

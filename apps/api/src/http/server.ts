@@ -204,7 +204,7 @@ async function handleRequest(
   }
 
   if (path === "/api/v1/telemetry/dummy" && method === "GET") {
-    await dummyTelemetry(req, res);
+    await handleDummyTelemetry(req, res, sendJson);
     return;
   }
 
@@ -535,10 +535,29 @@ async function handleRequest(
   });
 }
 
-async function dummyTelemetry(
-  _req: http.IncomingMessage,
+export interface DummyTelemetryDependencies {
+  authenticateClerkToken?: (authorization: string | undefined) => Promise<string>;
+}
+
+export async function handleDummyTelemetry(
+  req: http.IncomingMessage,
   res: http.ServerResponse,
+  sendResponseJson: (res: http.ServerResponse, statusCode: number, body: unknown) => void = sendJson,
+  deps?: DummyTelemetryDependencies,
 ): Promise<void> {
+  const verifyClerk = deps?.authenticateClerkToken ?? authenticateClerkToken;
+  try {
+    await verifyClerk(headerValue(req.headers.authorization));
+  } catch {
+    sendResponseJson(res, 401, {
+      error: {
+        code: "invalid_session",
+        message: "Authentication required.",
+      },
+    });
+    return;
+  }
+
   return tracer.startActiveSpan("fluxora.telemetry.dummy", async (span) => {
     try {
       recordDummyTelemetryCall({
@@ -549,7 +568,7 @@ async function dummyTelemetry(
         "fluxora.endpoint": "/api/v1/telemetry/dummy",
       });
 
-      sendJson(res, 200, {
+      sendResponseJson(res, 200, {
         ok: true,
         service: "fluxora-api",
       });

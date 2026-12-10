@@ -41,6 +41,7 @@ import {
   getClerkGithubIdentity,
   type ClerkGithubIdentity,
 } from "../auth/clerk.ts";
+import { hasAllowedRole, MUTATION_ROLES } from "../auth/rbac.ts";
 import { isUuid } from "./impact-analysis-request.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -177,6 +178,18 @@ export async function handleChatQuery(
       organizationName: identity.organizationName,
     });
     user = await getUser(pool, provisioned.organizationId, provisioned.id);
+    // Chat query creates an AIAnalysis record, enqueues an LLM job, and exposes
+    // the run_simulation tool (which creates synthetic Scenario/Simulation records),
+    // so it requires MUTATION_ROLES rather than READ_ROLES.
+    if (!hasAllowedRole(user.role, MUTATION_ROLES)) {
+      sendJson(res, 403, {
+        error: {
+          code: "insufficient_role",
+          message: "Insufficient role to query architecture chat.",
+        },
+      });
+      return;
+    }
   } catch (error) {
     if (error instanceof UserNotFoundError) {
       sendJson(res, 403, {

@@ -71,6 +71,7 @@ export {
   getGithubInstallationByOrganizationId,
   planGithubInstallationWrite,
   saveGithubInstallation,
+  saveGithubInstallationTx,
   type InstallationWritePlan,
   type SaveGithubInstallationInput,
   type SaveGithubInstallationResult,
@@ -79,10 +80,13 @@ export {
   RepositoryConflictError,
   RepositoryValidationError,
   createRepository,
+  createRepositoryTx,
   getRepositoryByGithubRepoId,
+  getRepositoryByGithubRepoIdTx,
   getRepositoryById,
   listRepositories,
   updateRepository,
+  updateRepositoryTx,
   type CreateRepositoryInput,
   type UpdateRepositoryInput,
 } from "./repositories/repository.ts";
@@ -118,6 +122,7 @@ export * from "./repositories/pull-request.ts";
 export * from "./repositories/impact-analysis-engine.ts";
 export * from "./repositories/impact-analysis.ts";
 export * from "./repositories/simulation.ts";
+export * from "./repositories/audit-log.ts";
 export * from "./repositories/simulation-rules.ts";
 export * from "./repositories/simulation-engine.ts";
 export * from "./repositories/simulation-circuit-breaker.ts";

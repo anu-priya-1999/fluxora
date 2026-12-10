@@ -343,6 +343,7 @@ export async function analyzeRepositorySnapshotJob(
         ? { parserVersions: deps.parserVersions }
         : {}),
       cacheStorage: deps.storage,
+      analysisTimeoutMs,
       signal,
       ...(deps.onBeforeFinalizeTx !== undefined
         ? {

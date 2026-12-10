@@ -13,7 +13,6 @@ import {
 } from "@fluxora/db";
 import type { ObjectStorageClient } from "@fluxora/infrastructure";
 import type {
-  AnalysisRun,
   RepositoryDatabaseDiagnostic,
   RepositoryDatabaseReference,
   RepositoryEventPattern,
@@ -27,6 +26,7 @@ import type {
 } from "@fluxora/shared-types";
 
 import { buildGraphProjection } from "../builder/graph-builder.ts";
+import { runIsolatedPhase3Analysis } from "../analyze/sandbox.ts";
 import {
   detectFileDatabaseReferences,
   summarizeRepositoryDatabaseReferences,
@@ -74,6 +74,7 @@ import {
   type IncrementalFallbackReason,
   type IncrementalPhase3AnalysisResult,
   type PersistedIncrementalAnalysisResult,
+  type PreviousAnalysisRunRef,
 } from "./types.ts";
 
 export interface IncrementalPhase3Input {
@@ -85,8 +86,14 @@ export interface IncrementalPhase3Input {
   readonly rootDir?: string;
   readonly tsconfigPath?: string;
   readonly parserVersions?: Readonly<Record<string, string>>;
-  readonly previousAnalysisRun?: AnalysisRun | null;
+  readonly previousAnalysisRun?: PreviousAnalysisRunRef | null;
   readonly cacheStorage?: ObjectStorageClient | null;
+  readonly preloadedCache?:
+    | { readonly ok: true; readonly artifact: AnalysisCacheArtifact }
+    | {
+        readonly ok: false;
+        readonly fallbackReason: Exclude<IncrementalFallbackReason, null>;
+      };
 }
 
 export type DbPool = Parameters<typeof getLatestCompletedAnalysisRunForRepository>[0];
@@ -103,6 +110,10 @@ export interface PersistedIncrementalAnalysisInput {
   readonly parserVersions?: Readonly<Record<string, string>>;
   readonly cacheStorage?: ObjectStorageClient | null;
   readonly signal?: AbortSignal | undefined;
+  /** Runs static analysis inside an isolated, terminable child process (defaults to true). */
+  readonly isolated?: boolean | undefined;
+  readonly analysisTimeoutMs?: number | undefined;
+  readonly maxHeapMb?: number | undefined;
   /** Optional barrier hook invoked immediately before entering the finalization transaction (tests only). */
   readonly onBeforeFinalizeTx?: (() => Promise<void>) | undefined;
   /** Optional hook invoked inside the finalization transaction after persistence and before COMMIT (tests only). */
@@ -151,7 +162,7 @@ async function analyzeSingleFile(
 async function loadPreviousCacheArtifact(input: {
   readonly organizationId: string;
   readonly repositoryId: string;
-  readonly previousAnalysisRun: AnalysisRun | null | undefined;
+  readonly previousAnalysisRun: PreviousAnalysisRunRef | null | undefined;
   readonly parserVersions: Readonly<Record<string, string>>;
   readonly globalConfigHash: string;
   readonly cacheStorage: ObjectStorageClient | null | undefined;
@@ -255,14 +266,17 @@ export async function runIncrementalPhase3Analysis(
   const analyzablePaths = sortedPaths.filter((p) => !isIgnoredPath(p));
   const analyzableSet = new Set(analyzablePaths);
 
-  const cacheLoad = await loadPreviousCacheArtifact({
-    organizationId: input.organizationId,
-    repositoryId: input.repositoryId,
-    previousAnalysisRun: input.previousAnalysisRun,
-    parserVersions,
-    globalConfigHash,
-    cacheStorage: input.cacheStorage,
-  });
+  const cacheLoad =
+    input.preloadedCache !== undefined
+      ? input.preloadedCache
+      : await loadPreviousCacheArtifact({
+          organizationId: input.organizationId,
+          repositoryId: input.repositoryId,
+          previousAnalysisRun: input.previousAnalysisRun,
+          parserVersions,
+          globalConfigHash,
+          cacheStorage: input.cacheStorage,
+        });
 
   let fallbackReason: IncrementalFallbackReason = cacheLoad.ok
     ? null
@@ -572,20 +586,60 @@ export async function runAndPersistIncrementalAnalysis(
         }
       : null;
 
-    const incrementalResult = await runIncrementalPhase3Analysis({
-      organizationId: input.organizationId,
-      repositoryId: input.repositoryId,
-      snapshotId: input.snapshotId,
-      analysisRunId: analysisRun.id,
-      files: input.files,
-      ...(input.rootDir !== undefined ? { rootDir: input.rootDir } : {}),
-      ...(input.tsconfigPath !== undefined
-        ? { tsconfigPath: input.tsconfigPath }
-        : {}),
-      parserVersions,
-      previousAnalysisRun,
-      cacheStorage: readOnlyStorage,
-    });
+    const useIsolatedSandbox = input.isolated ?? true;
+    const incrementalResult = useIsolatedSandbox
+      ? await (async () => {
+          const normalizedFiles = normalizeSnapshotFiles(input.files);
+          const globalConfigHash = computeGlobalConfigHash({
+            files: normalizedFiles,
+            parserVersions,
+            rootDir: input.rootDir ?? "/repo",
+            tsconfigPath: input.tsconfigPath ?? "tsconfig.json",
+          });
+          const preloadedCache = await loadPreviousCacheArtifact({
+            organizationId: input.organizationId,
+            repositoryId: input.repositoryId,
+            previousAnalysisRun,
+            parserVersions,
+            globalConfigHash,
+            cacheStorage: readOnlyStorage,
+          });
+          return runIsolatedPhase3Analysis({
+            organizationId: input.organizationId,
+            repositoryId: input.repositoryId,
+            snapshotId: input.snapshotId,
+            analysisRunId: analysisRun.id,
+            files: normalizedFiles,
+            ...(input.rootDir !== undefined ? { rootDir: input.rootDir } : {}),
+            ...(input.tsconfigPath !== undefined
+              ? { tsconfigPath: input.tsconfigPath }
+              : {}),
+            parserVersions,
+            previousAnalysisRun,
+            preloadedCache,
+            ...(input.analysisTimeoutMs !== undefined
+              ? { timeoutMs: input.analysisTimeoutMs }
+              : {}),
+            ...(input.maxHeapMb !== undefined
+              ? { maxHeapMb: input.maxHeapMb }
+              : {}),
+            ...(input.signal !== undefined ? { signal: input.signal } : {}),
+          });
+        })()
+      : await runIncrementalPhase3Analysis({
+          organizationId: input.organizationId,
+          repositoryId: input.repositoryId,
+          snapshotId: input.snapshotId,
+          analysisRunId: analysisRun.id,
+          files: input.files,
+          ...(input.rootDir !== undefined ? { rootDir: input.rootDir } : {}),
+          ...(input.tsconfigPath !== undefined
+            ? { tsconfigPath: input.tsconfigPath }
+            : {}),
+          parserVersions,
+          previousAnalysisRun,
+          cacheStorage: readOnlyStorage,
+        });
 
     const coverageSummary = {
       filesAnalyzed: incrementalResult.phase3.summary.filesAnalyzed,

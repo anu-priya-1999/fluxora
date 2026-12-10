@@ -9,11 +9,14 @@ import {
   UserNotFoundError,
 } from "@fluxora/db";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type pg from "pg";
 
 import {
   authenticateClerkToken,
   getClerkGithubIdentity,
+  type ClerkGithubIdentity,
 } from "../auth/clerk.ts";
+import { ADMIN_ROLES, hasAllowedRole } from "../auth/rbac.ts";
 import type { GithubAppConfig } from "../github/config.ts";
 import { GithubRepositoryRequestError } from "../github/repository-client.ts";
 import { parseClerkGithubUserId } from "../github/installation-id.ts";
@@ -26,11 +29,21 @@ import {
 
 const MAX_BODY_BYTES = 8192;
 
+export interface ConnectRepositoryHandlerDependencies {
+  pool?: pg.Pool;
+  authenticateClerkToken?: (authorization: string | undefined) => Promise<string>;
+  getClerkGithubIdentity?: (clerkUserId: string) => Promise<ClerkGithubIdentity>;
+  provisionGithubUser?: typeof provisionGithubUser;
+  getUserById?: typeof getUserById;
+  connectRepository?: typeof connectRepository;
+}
+
 export async function handleConnectRepository(
   req: IncomingMessage,
   res: ServerResponse,
   githubAppConfig: GithubAppConfig | null,
   sendJson: (res: ServerResponse, statusCode: number, body: unknown) => void,
+  deps?: ConnectRepositoryHandlerDependencies,
 ): Promise<void> {
   if (githubAppConfig === null) {
     sendJson(res, 503, {
@@ -56,9 +69,16 @@ export async function handleConnectRepository(
     return;
   }
 
+  const verifyClerk = deps?.authenticateClerkToken ?? authenticateClerkToken;
+  const getIdentity = deps?.getClerkGithubIdentity ?? getClerkGithubIdentity;
+  const provision = deps?.provisionGithubUser ?? provisionGithubUser;
+  const getUser = deps?.getUserById ?? getUserById;
+  const connect = deps?.connectRepository ?? connectRepository;
+  const pool = deps?.pool ?? getPool();
+
   let clerkUserId: string;
   try {
-    clerkUserId = await authenticateClerkToken(
+    clerkUserId = await verifyClerk(
       headerValue(req.headers.authorization),
     );
   } catch {
@@ -71,7 +91,7 @@ export async function handleConnectRepository(
     return;
   }
 
-  const identity = await getClerkGithubIdentity(clerkUserId);
+  const identity = await getIdentity(clerkUserId);
   if (!identity.ok) {
     sendJson(res, 403, {
       error: {
@@ -117,25 +137,39 @@ export async function handleConnectRepository(
   }
 
   try {
-    const provisioned = await provisionGithubUser(getPool(), {
+    const provisioned = await provision(pool, {
       githubUserId: githubUserId.numeric,
       email: identity.email,
       organizationName: identity.organizationName,
     });
 
-    const user = await getUserById(
-      getPool(),
+    const user = await getUser(
+      pool,
       provisioned.organizationId,
       provisioned.id,
     );
 
+    if (!hasAllowedRole(user.role, ADMIN_ROLES)) {
+      sendJson(res, 403, {
+        error: {
+          code: "insufficient_role",
+          message: "Only organization owners or admins can connect repositories.",
+        },
+      });
+      return;
+    }
+
     const input = parseConnectBody(body);
-    const result = await connectRepository({
+    const result = await connect({
       organizationId: user.organizationId,
       githubInstallationId: input.githubInstallationId,
       repoFullName: input.repoFullName,
       ref: input.ref,
       config: githubAppConfig,
+      audit: {
+        actorUserId: user.id,
+        ipAddress: req.socket?.remoteAddress ?? null,
+      },
     });
 
     sendJson(res, 202, {

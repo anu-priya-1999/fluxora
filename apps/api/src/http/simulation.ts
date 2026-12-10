@@ -37,6 +37,7 @@ import {
   getClerkGithubIdentity,
   type ClerkGithubIdentity,
 } from "../auth/clerk.ts";
+import { hasAllowedRole, MUTATION_ROLES } from "../auth/rbac.ts";
 import { redactForLog } from "../github/redact.ts";
 import {
   isUuid,
@@ -242,6 +243,15 @@ export async function handleCreateScenario(
     });
 
     user = await getUser(pool, provisioned.organizationId, provisioned.id);
+    if (!hasAllowedRole(user.role, MUTATION_ROLES)) {
+      sendJson(res, 403, {
+        error: {
+          code: "insufficient_role",
+          message: "Insufficient role to create scenarios.",
+        },
+      });
+      return;
+    }
   } catch (error) {
     if (error instanceof UserNotFoundError) {
       sendJson(res, 403, {
@@ -538,6 +548,15 @@ export async function handleRunScenario(
     });
 
     user = await getUser(pool, provisioned.organizationId, provisioned.id);
+    if (!hasAllowedRole(user.role, MUTATION_ROLES)) {
+      sendJson(res, 403, {
+        error: {
+          code: "insufficient_role",
+          message: "Insufficient role to run simulations.",
+        },
+      });
+      return;
+    }
   } catch (error) {
     if (error instanceof UserNotFoundError) {
       sendJson(res, 403, {

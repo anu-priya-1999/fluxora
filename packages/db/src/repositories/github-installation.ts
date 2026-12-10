@@ -133,16 +133,24 @@ export async function getGithubInstallationByInstallationId(
   return mapInstallationRow(row);
 }
 
+export async function saveGithubInstallationTx(
+  client: pg.PoolClient,
+  input: SaveGithubInstallationInput,
+): Promise<SaveGithubInstallationResult> {
+  assertInput(input);
+  const existing = await selectInstallation(client, input.organizationId, true);
+  return applyPlan(client, input, existing);
+}
+
 export async function saveGithubInstallation(
   pool: pg.Pool,
   input: SaveGithubInstallationInput,
 ): Promise<SaveGithubInstallationResult> {
   assertInput(input);
 
-  return withTenant(pool, input.organizationId, async (client) => {
-    const existing = await selectInstallation(client, input.organizationId, true);
-    return applyPlan(client, input, existing);
-  });
+  return withTenant(pool, input.organizationId, async (client) =>
+    saveGithubInstallationTx(client, input),
+  );
 }
 
 async function applyPlan(

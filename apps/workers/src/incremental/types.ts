@@ -1,6 +1,7 @@
 import ts from "typescript";
 import type { PersistGraphBuildResult } from "@fluxora/db";
 import type {
+  AnalysisRun,
   GraphProjectionResult,
   RepositoryDatabaseDiagnostic,
   RepositoryDatabaseReference,
@@ -97,6 +98,11 @@ export interface AnalysisCacheArtifact {
   readonly reverseDependencies: Readonly<Record<string, readonly string[]>>;
   readonly files: Readonly<Record<string, CachedFileAnalysisEntry>>;
 }
+
+export type PreviousAnalysisRunRef = Pick<
+  AnalysisRun,
+  "id" | "snapshotId" | "status" | "parserVersions"
+>;
 
 export interface IncrementalPhase3AnalysisResult {
   readonly phase3: Phase3PipelineResult;

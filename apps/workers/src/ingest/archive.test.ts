@@ -120,4 +120,56 @@ test("resolveSafeArchivePath rejects escapes from the working directory", () => 
     () => resolveSafeArchivePath(root, "../outside"),
     IngestionError,
   );
+  assert.throws(
+    () => resolveSafeArchivePath(root, "\\root-relative"),
+    IngestionError,
+  );
+  assert.throws(
+    () => resolveSafeArchivePath(root, "\\\\server\\share\\file.txt"),
+    IngestionError,
+  );
+  assert.throws(
+    () => resolveSafeArchivePath(root, "C:\\evil.txt"),
+    IngestionError,
+  );
+  assert.throws(
+    () => resolveSafeArchivePath(root, "/etc/passwd"),
+    IngestionError,
+  );
+  assert.throws(
+    () => resolveSafeArchivePath(root, "a\\..\\..\\outside"),
+    IngestionError,
+  );
 });
+
+for (const unsafeEntryName of [
+  "\\Windows\\System32\\evil.dll",
+  "\\\\server\\share\\evil.txt",
+  "C:\\evil.txt",
+  "/etc/passwd",
+  "repo-sha\\src/../../outside.txt",
+]) {
+  test(`rejects unsafe raw archive entry path: ${unsafeEntryName}`, async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "fluxora-archive-unsafe-"));
+    try {
+      const archive = gzipTar([
+        {
+          name: unsafeEntryName,
+          body: Buffer.from("nope", "utf8"),
+        },
+      ]);
+
+      await assert.rejects(
+        () => extractTarGz(Readable.from(archive), dir, limits),
+        (error: unknown) => {
+          assert.ok(error instanceof IngestionError);
+          assert.equal(error.code, "unsafe_archive");
+          assert.equal(error.retryable, false);
+          return true;
+        },
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}

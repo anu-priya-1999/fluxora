@@ -1,17 +1,23 @@
 import {
+  assertPrimaryPool,
   getPool,
   getUserById,
   provisionGithubUser,
-  saveGithubInstallation,
+  recordAuditLogTx,
+  saveGithubInstallationTx,
   UserNotFoundError,
+  withTenant,
 } from "@fluxora/db";
 import { GITHUB_INSTALLATION_COMPLETION_PATH } from "@fluxora/shared-types";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type pg from "pg";
 
 import {
   authenticateClerkToken,
   getClerkGithubIdentity,
+  type ClerkGithubIdentity,
 } from "../auth/clerk.ts";
+import { ADMIN_ROLES, hasAllowedRole } from "../auth/rbac.ts";
 import type { GithubAppConfig } from "../github/config.ts";
 import { completeInstallation } from "../github/complete-installation.ts";
 import { githubInstallationHttpError } from "../github/http-error.ts";
@@ -23,11 +29,24 @@ import { redactForLog } from "../github/redact.ts";
 
 const MAX_BODY_BYTES = 4096;
 
+export interface GithubInstallationHandlerDependencies {
+  pool?: pg.Pool;
+  authenticateClerkToken?: (authorization: string | undefined) => Promise<string>;
+  getClerkGithubIdentity?: (clerkUserId: string) => Promise<ClerkGithubIdentity>;
+  provisionGithubUser?: typeof provisionGithubUser;
+  getUserById?: typeof getUserById;
+  completeInstallation?: typeof completeInstallation;
+  saveGithubInstallationTx?: typeof saveGithubInstallationTx;
+  recordAuditLogTx?: typeof recordAuditLogTx;
+  withTenant?: typeof withTenant;
+}
+
 export async function handleCompleteGithubInstallation(
   req: IncomingMessage,
   res: ServerResponse,
   githubAppConfig: GithubAppConfig | null,
   sendJson: (res: ServerResponse, statusCode: number, body: unknown) => void,
+  deps?: GithubInstallationHandlerDependencies,
 ): Promise<void> {
   if (githubAppConfig === null) {
     sendJson(res, 503, {
@@ -50,9 +69,19 @@ export async function handleCompleteGithubInstallation(
     return;
   }
 
+  const verifyClerk = deps?.authenticateClerkToken ?? authenticateClerkToken;
+  const getIdentity = deps?.getClerkGithubIdentity ?? getClerkGithubIdentity;
+  const provision = deps?.provisionGithubUser ?? provisionGithubUser;
+  const getUser = deps?.getUserById ?? getUserById;
+  const complete = deps?.completeInstallation ?? completeInstallation;
+  const saveInstTx = deps?.saveGithubInstallationTx ?? saveGithubInstallationTx;
+  const writeAuditTx = deps?.recordAuditLogTx ?? recordAuditLogTx;
+  const runWithTenant = deps?.withTenant ?? withTenant;
+  const pool = deps?.pool ?? getPool();
+
   let clerkUserId: string;
   try {
-    clerkUserId = await authenticateClerkToken(headerValue(req.headers.authorization));
+    clerkUserId = await verifyClerk(headerValue(req.headers.authorization));
   } catch (error) {
     logSafe(error);
     sendJson(res, 401, {
@@ -64,7 +93,7 @@ export async function handleCompleteGithubInstallation(
     return;
   }
 
-  const identity = await getClerkGithubIdentity(clerkUserId);
+  const identity = await getIdentity(clerkUserId);
   if (!identity.ok) {
     sendJson(res, 403, {
       error: {
@@ -128,14 +157,14 @@ export async function handleCompleteGithubInstallation(
   }
 
   try {
-    const provisioned = await provisionGithubUser(getPool(), {
+    const provisioned = await provision(pool, {
       githubUserId: githubUserId.numeric,
       email: identity.email,
       organizationName: identity.organizationName,
     });
 
-    const user = await getUserById(
-      getPool(),
+    const user = await getUser(
+      pool,
       provisioned.organizationId,
       provisioned.id,
     );
@@ -150,14 +179,44 @@ export async function handleCompleteGithubInstallation(
       return;
     }
 
-    const result = await completeInstallation({
+    if (!hasAllowedRole(user.role, ADMIN_ROLES)) {
+      sendJson(res, 403, {
+        error: {
+          code: "insufficient_role",
+          message:
+            "Only organization owners or admins can complete GitHub App installations.",
+        },
+      });
+      return;
+    }
+
+    const result = await complete({
       role: user.role,
       organizationId: user.organizationId,
       githubUserId: githubUserId.text,
       githubInstallationId: installationId,
       config: githubAppConfig,
       writer: {
-        save: (input) => saveGithubInstallation(getPool(), input),
+        save: async (saveInput) => {
+          if (deps?.withTenant === undefined) {
+            assertPrimaryPool(pool, "handleCompleteGithubInstallation");
+          }
+          return runWithTenant(pool, user.organizationId, async (client) => {
+            const saved = await saveInstTx(client, saveInput);
+            await writeAuditTx(client, {
+              organizationId: user.organizationId,
+              actorUserId: user.id,
+              action: "github_installation.connected",
+              targetType: "github_installation",
+              targetId: saved.installation.id,
+              metadata: {
+                githubInstallationId: installationId,
+              },
+              ipAddress: req.socket?.remoteAddress ?? null,
+            });
+            return saved;
+          });
+        },
       },
     });
 

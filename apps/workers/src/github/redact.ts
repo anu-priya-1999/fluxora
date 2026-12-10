@@ -1,4 +1,4 @@
-/** Removes bearer tokens, JWTs, and PEM private keys from log text. */
+/** Removes bearer tokens, JWTs, GitHub/Anthropic tokens, DB passwords, and PEM private keys from log text. */
 export function redactForLog(message: string): string {
   return message
     .replace(
@@ -10,5 +10,7 @@ export function redactForLog(message: string): string {
       /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
       "[redacted jwt]",
     )
-    .replace(/\bghs_[A-Za-z0-9]+\b/g, "[redacted token]");
+    .replace(/\bgh[psour]_[A-Za-z0-9_]+\b/g, "[redacted token]")
+    .replace(/\bsk-ant-[A-Za-z0-9_-]+\b/g, "[redacted api key]")
+    .replace(/(postgres(?:ql)?:\/\/[^:\s]+:)[^@\s]+(@)/gi, "$1[redacted]$2");
 }

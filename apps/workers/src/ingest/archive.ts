@@ -1,7 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { Writable } from "node:stream";
+import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import type { Readable } from "node:stream";
@@ -11,6 +11,8 @@ import {
   retryableIngestionError,
 } from "./errors.ts";
 import type { IngestLimits } from "./limits.ts";
+
+const MAX_TAR_META_BYTES = 1024 * 1024;
 
 export interface ExtractResult {
   fileCount: number;
@@ -34,10 +36,33 @@ export async function extractTarGz(
     signal,
     options?.stripRoot ?? true,
   );
+  let compressedBytes = 0;
+  const compressedLimiter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      compressedBytes += chunk.length;
+      if (compressedBytes > limits.maxArchiveBytes) {
+        callback(
+          permanentIngestionError(
+            "repository_too_large",
+            "repository archive exceeds the configured compressed size limit",
+            {
+              repositoryStatus: "error",
+              details: {
+                sizeBytes: compressedBytes,
+                maxTotalBytes: limits.maxArchiveBytes,
+              },
+            },
+          ),
+        );
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
   const gunzip = createGunzip();
 
   try {
-    await pipeline(archive, gunzip, extractor);
+    await pipeline(archive, compressedLimiter, gunzip, extractor);
   } catch (error) {
     if (error instanceof Error && error.name === "IngestionError") {
       throw error;
@@ -74,6 +99,7 @@ class TarExtractWritable extends Writable {
     null;
   private ended = false;
   private readonly openedFiles = new Set<string>();
+  private readonly completedFiles = new Set<string>();
   private readonly destination: string;
   private readonly limits: IngestLimits;
   private readonly signal: AbortSignal | undefined;
@@ -155,6 +181,16 @@ class TarExtractWritable extends Writable {
         this.ensureSizeLimit();
 
         if (this.pendingMeta !== null) {
+          const metaSize =
+            this.pendingMeta.chunks.reduce((sum, c) => sum + c.length, 0) +
+            slice.length;
+          if (metaSize > MAX_TAR_META_BYTES) {
+            throw permanentIngestionError(
+              "unsafe_archive",
+              "repository archive contains an oversized metadata entry",
+              { repositoryStatus: "error" },
+            );
+          }
           this.pendingMeta.chunks.push(slice);
         } else if (this.currentPath !== null) {
           await this.appendFile(this.currentPath, slice);
@@ -163,6 +199,8 @@ class TarExtractWritable extends Writable {
         if (this.remainingFileBytes === 0) {
           if (this.pendingMeta !== null) {
             this.applyPendingMeta();
+          } else if (this.currentPath !== null) {
+            this.completedFiles.add(this.currentPath);
           }
           this.currentPath = null;
         }
@@ -210,6 +248,10 @@ class TarExtractWritable extends Writable {
     const size = parseOctal(header.subarray(124, 136));
     const rawName = this.longName ?? readTarString(header.subarray(0, 100));
     const prefix = readTarString(header.subarray(345, 500));
+    if (prefix.length > 0) {
+      assertSafeRawArchiveEntryName(prefix);
+    }
+    assertSafeRawArchiveEntryName(rawName);
     const headerName = prefix.length > 0 ? `${prefix}/${rawName}` : rawName;
     const type = String.fromCharCode(typeFlag);
     this.longName = null;
@@ -218,6 +260,13 @@ class TarExtractWritable extends Writable {
     this.remainingFileBytes = size;
 
     if (type === "L" || type === "x") {
+      if (size > MAX_TAR_META_BYTES) {
+        throw permanentIngestionError(
+          "unsafe_archive",
+          "repository archive contains an oversized metadata entry",
+          { repositoryStatus: "error" },
+        );
+      }
       this.currentPath = null;
       this.pendingMeta = { kind: type === "L" ? "longname" : "pax", chunks: [] };
       if (size === 0) {
@@ -258,9 +307,24 @@ class TarExtractWritable extends Writable {
     const target = resolveSafeArchivePath(this.destination, relative);
 
     if (type === "5" || (typeFlag === 0 && size === 0 && headerName.endsWith("/"))) {
+      if (this.completedFiles.has(target) || this.openedFiles.has(target)) {
+        throw permanentIngestionError(
+          "unsafe_archive",
+          "repository archive contains a file/directory path collision",
+          { repositoryStatus: "error" },
+        );
+      }
       await mkdir(target, { recursive: true });
       this.remainingFileBytes = 0;
       return;
+    }
+
+    if (this.completedFiles.has(target) || this.openedFiles.has(target)) {
+      throw permanentIngestionError(
+        "unsafe_archive",
+        "repository archive contains a duplicate file path",
+        { repositoryStatus: "error" },
+      );
     }
 
     this.fileCount += 1;
@@ -284,6 +348,7 @@ class TarExtractWritable extends Writable {
     this.currentPath = target;
     if (size === 0) {
       await this.appendFile(target, Buffer.alloc(0));
+      this.completedFiles.add(target);
       this.currentPath = null;
     }
   }
@@ -295,27 +360,40 @@ class TarExtractWritable extends Writable {
       return;
     }
 
-    const text = Buffer.concat(pending.chunks)
-      .toString("utf8")
-      .replace(/\0+$/g, "")
-      .trim();
+    const rawText = Buffer.concat(pending.chunks).toString("utf8");
 
     if (pending.kind === "longname") {
+      const text = rawText.replace(/\0+$/g, "").trim();
+      if (text.includes("\0")) {
+        throw permanentIngestionError(
+          "unsafe_archive",
+          "repository archive contains a NUL byte in longname metadata",
+          { repositoryStatus: "error" },
+        );
+      }
       this.longName = text;
       return;
     }
 
-    const pathRecord = text
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line.includes(" path="));
-    if (pathRecord === undefined) {
-      return;
-    }
-
-    const value = pathRecord.slice(pathRecord.indexOf(" path=") + 6);
-    if (value.length > 0) {
-      this.longName = value;
+    for (const line of rawText.split("\n")) {
+      const spaceIdx = line.indexOf(" ");
+      if (spaceIdx === -1) {
+        continue;
+      }
+      const record = line.slice(spaceIdx + 1);
+      if (record.startsWith("path=")) {
+        const value = record.slice(5);
+        if (value.includes("\0")) {
+          throw permanentIngestionError(
+            "unsafe_archive",
+            "repository archive contains a NUL byte in PAX path metadata",
+            { repositoryStatus: "error" },
+          );
+        }
+        if (value.length > 0) {
+          this.longName = value;
+        }
+      }
     }
   }
 
@@ -367,8 +445,35 @@ class TarExtractWritable extends Writable {
   }
 }
 
+function assertSafeRawArchiveEntryName(entryName: string): void {
+  if (
+    entryName.includes("\0") ||
+    entryName.startsWith("/") ||
+    entryName.startsWith("\\\\") ||
+    entryName.startsWith("\\") ||
+    /^[A-Za-z]:/.test(entryName)
+  ) {
+    throw permanentIngestionError(
+      "unsafe_archive",
+      "repository archive contains an absolute, drive-letter, UNC, or NUL path",
+      { repositoryStatus: "error" },
+    );
+  }
+
+  const normalized = entryName.replaceAll("\\", "/");
+  const segments = normalized.split("/");
+  if (segments.some((segment) => segment === "..")) {
+    throw permanentIngestionError(
+      "unsafe_archive",
+      "repository archive contains a path-traversal entry",
+      { repositoryStatus: "error" },
+    );
+  }
+}
+
 export function stripArchiveRoot(entryName: string): string | null {
-  const normalized = entryName.replaceAll("\\", "/").replace(/^\/+/, "");
+  assertSafeRawArchiveEntryName(entryName);
+  const normalized = entryName.replaceAll("\\", "/");
   const parts = normalized.split("/").filter((part) => part.length > 0 && part !== ".");
   if (parts.length <= 1) {
     return null;
@@ -379,7 +484,8 @@ export function stripArchiveRoot(entryName: string): string | null {
 }
 
 function normalizeArchiveRelativePath(entryName: string): string | null {
-  const normalized = entryName.replaceAll("\\", "/").replace(/^\/+/, "");
+  assertSafeRawArchiveEntryName(entryName);
+  const normalized = entryName.replaceAll("\\", "/");
   const parts = normalized.split("/").filter((part) => part.length > 0 && part !== ".");
   if (parts.length === 0) {
     return null;
@@ -389,18 +495,21 @@ function normalizeArchiveRelativePath(entryName: string): string | null {
 }
 
 export function resolveSafeArchivePath(root: string, relative: string): string {
-  const normalized = relative.replaceAll("\\", "/");
   if (
-    normalized.startsWith("/") ||
-    /^[A-Za-z]:/.test(normalized) ||
-    normalized.includes("\0")
+    relative.includes("\0") ||
+    relative.startsWith("/") ||
+    relative.startsWith("\\\\") ||
+    relative.startsWith("\\") ||
+    /^[A-Za-z]:/.test(relative)
   ) {
     throw permanentIngestionError(
       "unsafe_archive",
-      "repository archive contains an absolute or NUL path",
+      "repository archive contains an absolute, drive-letter, UNC, or NUL path",
       { repositoryStatus: "error" },
     );
   }
+
+  const normalized = relative.replaceAll("\\", "/");
 
   const parts = normalized
     .split("/")

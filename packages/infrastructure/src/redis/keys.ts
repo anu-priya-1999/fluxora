@@ -1,21 +1,23 @@
+function assertSafeRedisSegment(value: string, label: string): string {
+  if (!value.trim()) {
+    throw new Error(`${label} is required`);
+  }
+  if (/[\s:]/.test(value)) {
+    throw new Error(`${label} must not contain whitespace or ':'`);
+  }
+  return value;
+}
+
 export function organizationRedisKey(
   organizationId: string,
   namespace: string,
   key: string,
 ): string {
-  if (!organizationId.trim()) {
-    throw new Error("organizationId is required");
-  }
+  const safeOrg = assertSafeRedisSegment(organizationId, "organizationId");
+  const safeNamespace = assertSafeRedisSegment(namespace, "namespace");
+  const safeKey = assertSafeRedisSegment(key, "key");
 
-  if (!namespace.trim()) {
-    throw new Error("namespace is required");
-  }
-
-  if (!key.trim()) {
-    throw new Error("key is required");
-  }
-
-  return `org:${organizationId}:${namespace}:${key}`;
+  return `org:${safeOrg}:${safeNamespace}:${safeKey}`;
 }
 
 export function cacheKey(

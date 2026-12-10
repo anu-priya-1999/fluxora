@@ -61,25 +61,34 @@ const REPOSITORY_COLUMNS = `
   created_at
 `;
 
-export async function createRepository(
-  pool: pg.Pool,
+export async function createRepositoryTx(
+  client: pg.PoolClient,
   input: CreateRepositoryInput,
 ): Promise<Repository> {
   assertCreateInput(input);
   const connectionStatus = input.connectionStatus ?? "pending";
 
-  return withTenant(pool, input.organizationId, async (client) => {
-    try {
-      return await writeWithSavepoint(client, () =>
-        insertRepository(client, input, connectionStatus),
-      );
-    } catch (error) {
-      if (!isUniqueViolation(error)) {
-        throw error;
-      }
-      throw new RepositoryConflictError();
+  try {
+    return await writeWithSavepoint(client, () =>
+      insertRepository(client, input, connectionStatus),
+    );
+  } catch (error) {
+    if (!isUniqueViolation(error)) {
+      throw error;
     }
-  });
+    throw new RepositoryConflictError();
+  }
+}
+
+export async function createRepository(
+  pool: pg.Pool,
+  input: CreateRepositoryInput,
+): Promise<Repository> {
+  assertCreateInput(input);
+
+  return withTenant(pool, input.organizationId, async (client) =>
+    createRepositoryTx(client, input),
+  );
 }
 
 export async function getRepositoryById(
@@ -100,6 +109,25 @@ export async function getRepositoryById(
   });
 }
 
+export async function getRepositoryByGithubRepoIdTx(
+  client: pg.PoolClient,
+  githubRepoId: string,
+): Promise<Repository | null> {
+  if (!isCanonicalGithubId(githubRepoId)) {
+    throw new RepositoryValidationError();
+  }
+
+  const result = await client.query<RepositoryRow>(
+    `SELECT ${REPOSITORY_COLUMNS}
+     FROM repositories
+     WHERE github_repo_id = $1::bigint`,
+    [githubRepoId],
+  );
+
+  const row = result.rows[0];
+  return row === undefined ? null : mapRepositoryRow(row);
+}
+
 export async function getRepositoryByGithubRepoId(
   pool: pg.Pool,
   organizationId: string,
@@ -109,17 +137,9 @@ export async function getRepositoryByGithubRepoId(
     throw new RepositoryValidationError();
   }
 
-  return withTenant(pool, organizationId, async (client) => {
-    const result = await client.query<RepositoryRow>(
-      `SELECT ${REPOSITORY_COLUMNS}
-       FROM repositories
-       WHERE github_repo_id = $1::bigint`,
-      [githubRepoId],
-    );
-
-    const row = result.rows[0];
-    return row === undefined ? null : mapRepositoryRow(row);
-  });
+  return withTenant(pool, organizationId, async (client) =>
+    getRepositoryByGithubRepoIdTx(client, githubRepoId),
+  );
 }
 
 export async function listRepositories(
@@ -137,6 +157,42 @@ export async function listRepositories(
   });
 }
 
+export async function updateRepositoryTx(
+  client: pg.PoolClient,
+  organizationId: string,
+  repositoryId: string,
+  patch: UpdateRepositoryInput,
+): Promise<Repository | null> {
+  assertUpdateInput(patch);
+
+  const result = await client.query<RepositoryRow>(
+    `UPDATE repositories
+     SET
+       name = COALESCE($3, name),
+       default_branch = COALESCE($4, default_branch),
+       connection_status = COALESCE($5::repository_connection_status, connection_status),
+       last_indexed_at = CASE
+         WHEN $6::boolean THEN $7::timestamptz
+         ELSE last_indexed_at
+       END
+     WHERE id = $1::uuid
+       AND organization_id = $2::uuid
+     RETURNING ${REPOSITORY_COLUMNS}`,
+    [
+      repositoryId,
+      organizationId,
+      patch.name ?? null,
+      patch.defaultBranch ?? null,
+      patch.connectionStatus ?? null,
+      Object.hasOwn(patch, "lastIndexedAt"),
+      patch.lastIndexedAt ?? null,
+    ],
+  );
+
+  const row = result.rows[0];
+  return row === undefined ? null : mapRepositoryRow(row);
+}
+
 export async function updateRepository(
   pool: pg.Pool,
   organizationId: string,
@@ -145,34 +201,9 @@ export async function updateRepository(
 ): Promise<Repository | null> {
   assertUpdateInput(patch);
 
-  return withTenant(pool, organizationId, async (client) => {
-    const result = await client.query<RepositoryRow>(
-      `UPDATE repositories
-       SET
-         name = COALESCE($3, name),
-         default_branch = COALESCE($4, default_branch),
-         connection_status = COALESCE($5::repository_connection_status, connection_status),
-         last_indexed_at = CASE
-           WHEN $6::boolean THEN $7::timestamptz
-           ELSE last_indexed_at
-         END
-       WHERE id = $1::uuid
-         AND organization_id = $2::uuid
-       RETURNING ${REPOSITORY_COLUMNS}`,
-      [
-        repositoryId,
-        organizationId,
-        patch.name ?? null,
-        patch.defaultBranch ?? null,
-        patch.connectionStatus ?? null,
-        Object.hasOwn(patch, "lastIndexedAt"),
-        patch.lastIndexedAt ?? null,
-      ],
-    );
-
-    const row = result.rows[0];
-    return row === undefined ? null : mapRepositoryRow(row);
-  });
+  return withTenant(pool, organizationId, async (client) =>
+    updateRepositoryTx(client, organizationId, repositoryId, patch),
+  );
 }
 
 async function insertRepository(

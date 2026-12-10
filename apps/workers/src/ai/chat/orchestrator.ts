@@ -162,12 +162,18 @@ export async function orchestrateChatQuery(
   const fetchRun = deps?.getAnalysisRunById ?? getAnalysisRunById;
   const gateway = deps?.gateway ?? (await createModelGateway());
 
-  const maxExecutionTimeMs =
-    options.maxExecutionTimeMs ?? CHAT_EXECUTION_LIMITS.MAX_EXECUTION_TIME_MS;
-  const maxToolRounds =
-    options.maxToolRounds ?? CHAT_EXECUTION_LIMITS.MAX_TOOL_ROUNDS;
-  const maxTotalToolCalls =
-    options.maxTotalToolCalls ?? CHAT_EXECUTION_LIMITS.MAX_TOTAL_TOOL_CALLS;
+  const maxExecutionTimeMs = Math.min(
+    Math.max(1, options.maxExecutionTimeMs ?? CHAT_EXECUTION_LIMITS.MAX_EXECUTION_TIME_MS),
+    CHAT_EXECUTION_LIMITS.MAX_EXECUTION_TIME_MS,
+  );
+  const maxToolRounds = Math.min(
+    Math.max(1, options.maxToolRounds ?? CHAT_EXECUTION_LIMITS.MAX_TOOL_ROUNDS),
+    CHAT_EXECUTION_LIMITS.MAX_TOOL_ROUNDS,
+  );
+  const maxTotalToolCalls = Math.min(
+    Math.max(1, options.maxTotalToolCalls ?? CHAT_EXECUTION_LIMITS.MAX_TOTAL_TOOL_CALLS),
+    CHAT_EXECUTION_LIMITS.MAX_TOTAL_TOOL_CALLS,
+  );
 
   const span = tracer.startSpan("fluxora.ai.orchestrate_chat_query", {
     attributes: {

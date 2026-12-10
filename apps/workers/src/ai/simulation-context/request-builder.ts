@@ -84,7 +84,7 @@ export function buildSimulationNarrationUserMessage(context: SimulationNarration
     sections.push(
       "",
       `<context_truncation_notice>`,
-      `Context was truncated due to budget constraints: ${context.truncationReason ?? "Results were limited"}. Acknowledge this limitation in your narrative.`,
+      `Context was truncated due to budget constraints: ${sanitizeContextJson(context.truncationReason ?? "Results were limited")}. Acknowledge this limitation in your narrative.`,
       `</context_truncation_notice>`,
     );
   }

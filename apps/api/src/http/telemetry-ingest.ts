@@ -29,6 +29,7 @@ import {
   getClerkGithubIdentity,
   type ClerkGithubIdentity,
 } from "../auth/clerk.ts";
+import { ADMIN_ROLES, hasAllowedRole } from "../auth/rbac.ts";
 import { redactForLog } from "../github/redact.ts";
 import {
   isUuid,
@@ -232,6 +233,17 @@ export async function handleTelemetryIngest(
           organizationName: identity.organizationName,
         });
         user = await getUser(pool, provisioned.organizationId, provisioned.id);
+        if (!hasAllowedRole(user.role, ADMIN_ROLES)) {
+          sendOtlpError(
+            sendJson,
+            res,
+            403,
+            OTLP_STATUS_PERMISSION_DENIED,
+            "Only organization owners or admins can ingest telemetry.",
+          );
+          markSpanSuccess(span);
+          return;
+        }
       } catch (error) {
         if (error instanceof UserNotFoundError) {
           sendOtlpError(

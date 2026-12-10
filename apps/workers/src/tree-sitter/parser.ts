@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import path from "node:path";
 import Parser from "web-tree-sitter";
 import type {
@@ -30,6 +31,20 @@ async function ensureParserInitialized(): Promise<Parser> {
   return sharedParser;
 }
 
+const require = createRequire(import.meta.url);
+
+/**
+ * Resolves the directory containing tree-sitter WASM grammars independent of process.cwd().
+ */
+function resolveWasmOutDir(): string {
+  try {
+    const pkgPath = require.resolve("tree-sitter-wasms/package.json");
+    return path.join(path.dirname(pkgPath), "out");
+  } catch {
+    return path.resolve("node_modules/tree-sitter-wasms/out");
+  }
+}
+
 /**
  * Loads and caches a WASM language grammar by filename.
  */
@@ -38,7 +53,7 @@ async function loadWasmLanguage(wasmFile: string): Promise<unknown | null> {
     return loadedLanguages.get(wasmFile)!;
   }
   try {
-    const wasmPath = path.resolve("node_modules/tree-sitter-wasms/out", wasmFile);
+    const wasmPath = path.join(resolveWasmOutDir(), wasmFile);
     const lang = await Parser.Language.load(wasmPath);
     loadedLanguages.set(wasmFile, lang);
     return lang;
@@ -88,8 +103,10 @@ function extractAstStructuralUnits(
   language: SupportedLanguage,
 ): TreeSitterStructuralUnit[] {
   const units: TreeSitterStructuralUnit[] = [];
+  const stack: Parser.SyntaxNode[] = [root];
 
-  const visit = (node: Parser.SyntaxNode): void => {
+  while (stack.length > 0) {
+    const node = stack.pop()!;
     const range = createSourceRange(node);
 
     if (language === "JSON") {
@@ -148,15 +165,14 @@ function extractAstStructuralUnits(
       }
     }
 
-    for (let i = 0; i < node.childCount; i++) {
+    for (let i = node.childCount - 1; i >= 0; i--) {
       const child = node.child(i);
       if (child) {
-        visit(child);
+        stack.push(child);
       }
     }
-  };
+  }
 
-  visit(root);
   return units;
 }
 

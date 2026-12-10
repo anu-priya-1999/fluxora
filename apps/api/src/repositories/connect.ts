@@ -1,11 +1,19 @@
 import {
+  assertPrimaryPool,
   createRepository,
+  createRepositoryTx,
   enqueueJob,
+  enqueueJobTx,
   getGithubInstallationByOrganizationId,
   getPool,
   getRepositoryByGithubRepoId,
+  getRepositoryByGithubRepoIdTx,
+  recordAuditLogTx,
   RepositoryConflictError,
   updateRepository,
+  updateRepositoryTx,
+  withTenant,
+  type RecordAuditLogInput,
 } from "@fluxora/db";
 import {
   REPOSITORY_INGEST_JOB_TYPE,
@@ -46,6 +54,10 @@ export interface ConnectRepositoryInput {
   config: GithubAppConfig;
   github?: GithubRepositoryClient;
   store?: ConnectRepositoryStore;
+  audit?: {
+    readonly actorUserId: string;
+    readonly ipAddress: string | null;
+  };
 }
 
 export interface ConnectRepositoryResult {
@@ -54,10 +66,7 @@ export interface ConnectRepositoryResult {
   commitSha: string;
 }
 
-export interface ConnectRepositoryStore {
-  getInstallation(
-    organizationId: string,
-  ): Promise<GithubInstallation | null>;
+export interface ConnectRepositoryWriteStore {
   getRepositoryByGithubRepoId(
     organizationId: string,
     githubRepoId: string,
@@ -78,6 +87,17 @@ export interface ConnectRepositoryStore {
     },
   ): Promise<Repository | null>;
   enqueueJob(input: EnqueueJobInput): Promise<Job>;
+  recordAuditLog?: (input: RecordAuditLogInput) => Promise<unknown>;
+}
+
+export interface ConnectRepositoryStore extends ConnectRepositoryWriteStore {
+  getInstallation(
+    organizationId: string,
+  ): Promise<GithubInstallation | null>;
+  withTransaction?: <T>(
+    organizationId: string,
+    fn: (txStore: ConnectRepositoryWriteStore) => Promise<T>,
+  ) => Promise<T>;
 }
 
 const productionStore: ConnectRepositoryStore = {
@@ -93,6 +113,26 @@ const productionStore: ConnectRepositoryStore = {
   updateRepository: async (organizationId, repositoryId, patch) =>
     updateRepository(getPool(), organizationId, repositoryId, patch),
   enqueueJob,
+  withTransaction: async (organizationId, fn) => {
+    const pool = getPool();
+    assertPrimaryPool(pool, "connectRepository");
+    return withTenant(pool, organizationId, async (client) => {
+      const txStore: ConnectRepositoryWriteStore = {
+        getRepositoryByGithubRepoId: async (_orgId, githubRepoId) =>
+          getRepositoryByGithubRepoIdTx(client, githubRepoId),
+        createRepository: async (input) =>
+          createRepositoryTx(client, {
+            ...input,
+            connectionStatus: "pending",
+          }),
+        updateRepository: async (orgId, repositoryId, patch) =>
+          updateRepositoryTx(client, orgId, repositoryId, patch),
+        enqueueJob: async (input) => enqueueJobTx(client, input),
+        recordAuditLog: async (input) => recordAuditLogTx(client, input),
+      };
+      return fn(txStore);
+    });
+  },
 };
 
 export async function connectRepository(
@@ -121,50 +161,83 @@ export async function connectRepository(
     input.ref,
   );
 
-  const repository = await findOrCreateRepository(store, {
-    organizationId: input.organizationId,
-    githubRepoId: resolved.repository.githubRepoId,
-    name: repositoryName(resolved.repository.fullName),
-    defaultBranch: resolved.repository.defaultBranch,
-  });
+  const persist = async (writeStore: ConnectRepositoryWriteStore) => {
+    const repository = await findOrCreateRepository(writeStore, {
+      organizationId: input.organizationId,
+      githubRepoId: resolved.repository.githubRepoId,
+      name: repositoryName(resolved.repository.fullName),
+      defaultBranch: resolved.repository.defaultBranch,
+    });
 
-  const desiredName = repositoryName(resolved.repository.fullName);
-  const needsPendingUpdate =
-    repository.connectionStatus !== "pending" ||
-    repository.name !== desiredName ||
-    repository.defaultBranch !== resolved.repository.defaultBranch;
+    const desiredName = repositoryName(resolved.repository.fullName);
+    const needsPendingUpdate =
+      repository.connectionStatus !== "pending" ||
+      repository.name !== desiredName ||
+      repository.defaultBranch !== resolved.repository.defaultBranch;
 
-  const pendingRepository = needsPendingUpdate
-    ? ((await store.updateRepository(input.organizationId, repository.id, {
-        name: desiredName,
-        defaultBranch: resolved.repository.defaultBranch,
-        connectionStatus: "pending",
-      })) ?? repository)
-    : repository;
+    const pendingRepository = needsPendingUpdate
+      ? ((await writeStore.updateRepository(
+          input.organizationId,
+          repository.id,
+          {
+            name: desiredName,
+            defaultBranch: resolved.repository.defaultBranch,
+            connectionStatus: "pending",
+          },
+        )) ?? repository)
+      : repository;
 
-  const job = await store.enqueueJob({
-    organizationId: input.organizationId,
-    type: REPOSITORY_INGEST_JOB_TYPE,
-    payload: {
-      repositoryId: pendingRepository.id,
-      ref: input.ref,
+    const job = await writeStore.enqueueJob({
+      organizationId: input.organizationId,
+      type: REPOSITORY_INGEST_JOB_TYPE,
+      payload: {
+        repositoryId: pendingRepository.id,
+        ref: input.ref,
+        commitSha: resolved.commit.sha,
+      },
+      idempotencyKey: repositoryIngestIdempotencyKey(
+        pendingRepository.id,
+        resolved.commit.sha,
+      ),
+    });
+
+    if (input.audit !== undefined) {
+      if (writeStore.recordAuditLog === undefined) {
+        throw new Error(
+          "ConnectRepositoryWriteStore.recordAuditLog is required when audit metadata is provided.",
+        );
+      }
+      await writeStore.recordAuditLog({
+        organizationId: input.organizationId,
+        actorUserId: input.audit.actorUserId,
+        action: "repository.connected",
+        targetType: "repository",
+        targetId: pendingRepository.id,
+        metadata: {
+          fullName: input.repoFullName,
+          ref: input.ref,
+          jobId: job.id,
+        },
+        ipAddress: input.audit.ipAddress,
+      });
+    }
+
+    return {
+      repository: pendingRepository,
+      job,
       commitSha: resolved.commit.sha,
-    },
-    idempotencyKey: repositoryIngestIdempotencyKey(
-      pendingRepository.id,
-      resolved.commit.sha,
-    ),
-  });
-
-  return {
-    repository: pendingRepository,
-    job,
-    commitSha: resolved.commit.sha,
+    };
   };
+
+  if (store.withTransaction !== undefined) {
+    return store.withTransaction(input.organizationId, persist);
+  }
+
+  return persist(store);
 }
 
 async function findOrCreateRepository(
-  store: ConnectRepositoryStore,
+  store: ConnectRepositoryWriteStore,
   input: {
     organizationId: string;
     githubRepoId: string;
