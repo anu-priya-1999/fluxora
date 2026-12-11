@@ -92,3 +92,9 @@ merge to main
 - **Frontend/API:** rolling deploys with health-check gating.
 - **Workers:** deployed independently from the API (different release cadence is fine since they communicate only via the job queue and database, not direct calls) — allows, e.g., shipping an AST-parser fix without redeploying the whole API.
 - **Rule table / prompt version changes:** treated as their own release artifact with their own eval-gate (12.5), since a bad rule-table change or prompt regression is a correctness bug in the product's core value proposition, not a routine code change.
+
+## 13.8 On-call, telemetry export & alerting prerequisites
+
+- **Canonical policy & runbooks:** See [`docs/operations/on-call-alerting.md`](../operations/on-call-alerting.md) for the evidence-based metric inventory, severity model, provisional alert thresholds, critical incident runbooks, and observability coverage gaps.
+- **Process telemetry export:** Both `@fluxora/api` (`apps/api/src/telemetry.ts`) and `@fluxora/workers` (`apps/workers/src/telemetry.ts`) preload the shared `@fluxora/observability` OpenTelemetry SDK (`OTEL_EXPORTER_OTLP_ENDPOINT`, defaulting to `http://localhost:4318`) and flush spans, metrics, and logs on `SIGINT`/`SIGTERM`.
+- **Alert-delivery prerequisites:** Formalizing thresholds in documentation does **not** make production paging live. The checked-in `docker-compose.yml` provisions PostgreSQL, Redis, and MinIO only; deploying production alerting requires provisioning an external OpenTelemetry Collector, a metrics/alert evaluation backend, and an on-call notification/paging integration, followed by baseline calibration against real traffic.

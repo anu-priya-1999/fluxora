@@ -1,3 +1,5 @@
+import { shutdownTelemetry } from "./telemetry.ts";
+
 import {
   closePool,
   configurePool,
@@ -7,6 +9,7 @@ import {
 
 import { loadRootEnv } from "./env.ts";
 import { createDefaultJobHandlers } from "./handlers.ts";
+import { createWorkerShutdownHandler } from "./shutdown.ts";
 import { JobWorker } from "./worker.ts";
 
 loadRootEnv();
@@ -28,17 +31,24 @@ await getPool().query("SELECT 1");
 
 const shutdown = new AbortController();
 
-void worker.run(shutdown.signal).catch((error: unknown) => {
+const workerRunPromise = worker.run(shutdown.signal).catch((error: unknown) => {
   console.error("[worker] stopped:", error);
   process.exitCode = 1;
 });
 
-function stop(): void {
-  shutdown.abort();
-  void closePool().finally(() => {
-    process.exit(0);
-  });
-}
+const stop = createWorkerShutdownHandler({
+  abortController: shutdown,
+  workerRunPromise,
+  closePool,
+  shutdownTelemetry,
+  onExit: (exitCode) => {
+    process.exit(exitCode);
+  },
+});
 
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
+process.on("SIGINT", () => {
+  void stop();
+});
+process.on("SIGTERM", () => {
+  void stop();
+});
