@@ -18,6 +18,11 @@ import {
 } from "../auth/clerk.ts";
 import { redactForLog } from "../github/redact.ts";
 import {
+  enforceOrganizationRateLimit,
+  type OrganizationRateLimiter,
+} from "../rate-limit/limiter.ts";
+import { getApiRateLimiter } from "../rate-limit/redis.ts";
+import {
   GraphQueryValidationError,
   parseGraphQueryBody,
   toGraphTraversalOptions,
@@ -34,6 +39,7 @@ export interface GraphQueryHandlerDependencies {
   getUserById?: typeof getUserById;
   traverseGraph?: typeof traverseGraph;
   pool?: pg.Pool;
+  rateLimiter?: OrganizationRateLimiter;
 }
 
 class PayloadTooLargeError extends Error {
@@ -183,6 +189,17 @@ export async function handleGraphQuery(
         message: "Internal server error.",
       },
     });
+    return;
+  }
+
+  const allowed = await enforceOrganizationRateLimit({
+    res,
+    organizationId: user.organizationId,
+    policy: "graph_query",
+    limiter: deps?.rateLimiter ?? getApiRateLimiter(),
+    sendJson,
+  });
+  if (!allowed) {
     return;
   }
 

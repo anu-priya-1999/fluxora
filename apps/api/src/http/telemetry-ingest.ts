@@ -32,6 +32,11 @@ import {
 import { ADMIN_ROLES, hasAllowedRole } from "../auth/rbac.ts";
 import { redactForLog } from "../github/redact.ts";
 import {
+  enforceOrganizationRateLimit,
+  type OrganizationRateLimiter,
+} from "../rate-limit/limiter.ts";
+import { getApiRateLimiter } from "../rate-limit/redis.ts";
+import {
   isUuid,
   parseOtlpIngestBody,
   TelemetryIngestValidationError,
@@ -46,6 +51,7 @@ export interface TelemetryIngestHandlerDependencies {
   ingestTelemetryObservations?: typeof ingestTelemetryObservations;
   enqueueJob?: typeof enqueueJob;
   pool?: pg.Pool;
+  rateLimiter?: OrganizationRateLimiter;
 }
 
 class PayloadTooLargeError extends Error {
@@ -265,6 +271,19 @@ export async function handleTelemetryIngest(
           "Internal server error.",
         );
         markSpanError(span, error);
+        return;
+      }
+
+      const allowed = await enforceOrganizationRateLimit({
+        res,
+        organizationId: user.organizationId,
+        policy: "telemetry_ingest",
+        limiter: deps?.rateLimiter ?? getApiRateLimiter(),
+        sendJson,
+        mode: "otlp",
+      });
+      if (!allowed) {
+        markSpanSuccess(span);
         return;
       }
 

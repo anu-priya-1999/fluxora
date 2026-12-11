@@ -43,6 +43,11 @@ export default async function DashboardPage() {
             Open Simulation Studio
           </Link>
         </p>
+        <p>
+          <Link href="/dashboard/costs" className="text-blue-600 hover:underline font-semibold">
+            Organization Cost Dashboard
+          </Link>
+        </p>
         <RepositoryIndexedLiveFeed />
       </section>
     </main>

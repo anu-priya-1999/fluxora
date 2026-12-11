@@ -3,11 +3,13 @@ import { closePool, getPool } from "@fluxora/db";
 import { loadAuthConfig } from "./config.ts";
 import { loadRootEnv } from "./env.ts";
 import { createApiServer } from "./http/server.ts";
+import { closeApiRedisClient, getApiRateLimiter } from "./rate-limit/redis.ts";
 
 loadRootEnv();
 
 const config = loadAuthConfig();
-const server = createApiServer();
+const rateLimiter = getApiRateLimiter();
+const server = createApiServer({ rateLimiter });
 
 await getPool().query("SELECT 1");
 
@@ -17,7 +19,8 @@ server.listen(config.port, "0.0.0.0", () => {
 
 function shutdown(): void {
   server.close(() => {
-    void closePool()
+    void closeApiRedisClient()
+      .then(() => closePool())
       .then(() => shutdownTelemetry())
       .catch((error: unknown) => {
         console.error("[observability] shutdown failed:", error);

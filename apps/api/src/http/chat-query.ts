@@ -42,6 +42,11 @@ import {
   type ClerkGithubIdentity,
 } from "../auth/clerk.ts";
 import { hasAllowedRole, MUTATION_ROLES } from "../auth/rbac.ts";
+import {
+  enforceOrganizationRateLimit,
+  type OrganizationRateLimiter,
+} from "../rate-limit/limiter.ts";
+import { getApiRateLimiter } from "../rate-limit/redis.ts";
 import { isUuid } from "./impact-analysis-request.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -64,6 +69,7 @@ export interface ChatQueryHandlerDependencies {
   saveAIAnalysis?: typeof saveAIAnalysis;
   enqueueJob?: typeof enqueueJob;
   pool?: pg.Pool;
+  rateLimiter?: OrganizationRateLimiter;
 }
 
 function headerValue(value: string | string[] | undefined): string | undefined {
@@ -206,6 +212,17 @@ export async function handleChatQuery(
         message: "Internal server error.",
       },
     });
+    return;
+  }
+
+  const allowed = await enforceOrganizationRateLimit({
+    res,
+    organizationId: user.organizationId,
+    policy: "chat_query",
+    limiter: deps?.rateLimiter ?? getApiRateLimiter(),
+    sendJson,
+  });
+  if (!allowed) {
     return;
   }
 

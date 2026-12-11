@@ -39,3 +39,10 @@
 ## 16.6 Cost visibility
 
 Per-organization cost dashboards (`04-system-architecture-diagrams.md §4.13`) breaking down LLM spend, compute spend, and storage spend — both as an internal operating metric and as the eventual foundation for usage-based pricing tiers if Fluxora were a real commercial product.
+
+### Implementation (Global Step 76)
+- **Measured vs. estimated vs. unavailable:**
+  - **LLM spend:** Aggregated from persisted `ai_analyses` records (`packages/db/src/repositories/cost.ts`) deduplicated by `(subject_type, subject_id)` so retries and fallback calls are never double-counted. Token costs continue to use `DefaultModelPricingRegistry` (`apps/workers/src/ai/pricing.ts`). Records with unknown pricing or mock providers (`metadata.costUnavailable = true` or `token_count > 0` with `cost_usd = 0`) are explicitly flagged as `unavailable` / `partial` and never silently summed as `$0`.
+  - **Analysis compute:** Measured from `analysis_runs` wall-clock duration (`completed_at - started_at`) under PostgreSQL RLS. Estimated compute USD requires explicit configuration via `FLUXORA_COST_COMPUTE_USD_PER_SECOND` or `FLUXORA_COST_COMPUTE_USD_PER_HOUR`; when unconfigured, estimated compute cost is `null` (`unavailable`).
+  - **Snapshot storage:** Measured from `repository_snapshots.size_bytes` under PostgreSQL RLS. Estimated storage USD requires explicit configuration via `FLUXORA_COST_STORAGE_USD_PER_GIB_MONTH`; when unconfigured, estimated storage cost is `null` (`unavailable`).
+- **Access control & isolation:** `GET /api/v1/costs` (`apps/api/src/http/costs.ts`) and `/dashboard/costs` (`apps/web/src/app/dashboard/costs/page.tsx`) enforce Clerk authentication, `ADMIN_ROLES` (`owner`/`admin`), server-derived `organizationId`, `BEGIN READ ONLY` PostgreSQL transactions (`withTenantReadOnly`), and `FORCE ROW LEVEL SECURITY`. This view is for operational cost visibility only, not a cloud-provider invoice or billing system.

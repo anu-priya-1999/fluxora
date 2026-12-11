@@ -289,4 +289,30 @@ export function emitDbRoutingLog(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Per-Organization Rate Limiting Instruments (Phase 11 - Step 76)
+// ---------------------------------------------------------------------------
+
+const rateLimitDecisionsCounter: Counter = meter.createCounter(
+  "fluxora.rate_limit.decisions",
+  {
+    description: "Total rate-limit evaluations by bounded route policy and outcome.",
+    unit: "{request}",
+  },
+);
+
+/**
+ * Records a rate-limit decision using strictly bounded attributes
+ * (never high-cardinality organizationId or user identifiers).
+ */
+export function recordRateLimitDecision(
+  policy: string,
+  outcome: "allowed" | "rejected" | "error",
+): void {
+  rateLimitDecisionsCounter.add(1, {
+    "rate_limit.policy": policy,
+    "rate_limit.outcome": outcome,
+  });
+}
+
 export { tracer, meter, logger };

@@ -63,6 +63,11 @@ import {
   type TelemetryIngestHandlerDependencies,
 } from "./telemetry-ingest.ts";
 import {
+  handleGetOrganizationCosts,
+  isCostDashboardPath,
+  type CostDashboardHandlerDependencies,
+} from "./costs.ts";
+import {
   isTelemetryIngestPath,
   matchTelemetryIngestPath,
 } from "./telemetry-ingest-request.ts";
@@ -94,6 +99,8 @@ import {
   setupWebSocketServer,
   type FluxoraWsServerOptions,
 } from "../ws/server.ts";
+import type { OrganizationRateLimiter } from "../rate-limit/limiter.ts";
+import { getApiRateLimiter } from "../rate-limit/redis.ts";
 
 export interface CreateApiServerOptions {
   wsOptions?: FluxoraWsServerOptions;
@@ -104,6 +111,8 @@ export interface CreateApiServerOptions {
   aiAnalysisDeps?: AIAnalysisHandlerDependencies;
   chatQueryDeps?: ChatQueryHandlerDependencies;
   telemetryIngestDeps?: TelemetryIngestHandlerDependencies;
+  costDashboardDeps?: CostDashboardHandlerDependencies;
+  rateLimiter?: OrganizationRateLimiter | undefined;
 }
 
 export function createApiServer(
@@ -141,6 +150,14 @@ export function createApiServer(
     optionsOrWs && "telemetryIngestDeps" in optionsOrWs
       ? optionsOrWs.telemetryIngestDeps
       : undefined;
+  const costDashboardDeps =
+    optionsOrWs && "costDashboardDeps" in optionsOrWs
+      ? optionsOrWs.costDashboardDeps
+      : undefined;
+  const rateLimiter =
+    optionsOrWs && "rateLimiter" in optionsOrWs && optionsOrWs.rateLimiter !== undefined
+      ? optionsOrWs.rateLimiter
+      : getApiRateLimiter();
 
   const githubAppConfig = loadGithubAppConfig();
   const allowedWebOrigins = loadAllowedWebOrigins();
@@ -158,6 +175,8 @@ export function createApiServer(
       aiAnalysisDeps,
       chatQueryDeps,
       telemetryIngestDeps,
+      costDashboardDeps,
+      rateLimiter,
     ).catch(
       (error: unknown) => {
         if (res.headersSent) {
@@ -193,6 +212,8 @@ async function handleRequest(
   aiAnalysisDeps?: AIAnalysisHandlerDependencies,
   chatQueryDeps?: ChatQueryHandlerDependencies,
   telemetryIngestDeps?: TelemetryIngestHandlerDependencies,
+  costDashboardDeps?: CostDashboardHandlerDependencies,
+  rateLimiter: OrganizationRateLimiter = getApiRateLimiter(),
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
@@ -228,7 +249,10 @@ async function handleRequest(
     applyCorsHeaders(res, corsHeaders);
 
     if (method === "POST") {
-      await handleGraphQuery(req, res, sendJson, graphQueryDeps);
+      await handleGraphQuery(req, res, sendJson, {
+        ...graphQueryDeps,
+        rateLimiter: graphQueryDeps?.rateLimiter ?? rateLimiter,
+      });
       return;
     }
   }
@@ -262,7 +286,9 @@ async function handleRequest(
         return;
       }
 
-      await handleConnectRepository(req, res, githubAppConfig, sendJson);
+      await handleConnectRepository(req, res, githubAppConfig, sendJson, {
+        rateLimiter,
+      });
       return;
     }
   }
@@ -296,7 +322,10 @@ async function handleRequest(
           res,
           match.pullRequestId,
           sendJson,
-          impactAnalysisDeps,
+          {
+            ...impactAnalysisDeps,
+            rateLimiter: impactAnalysisDeps?.rateLimiter ?? rateLimiter,
+          },
         );
         return;
       }
@@ -376,7 +405,10 @@ async function handleRequest(
     applyCorsHeaders(res, corsHeaders);
 
     if (method === "POST") {
-      await handleCreateScenario(req, res, sendJson, simulationDeps);
+      await handleCreateScenario(req, res, sendJson, {
+        ...simulationDeps,
+        rateLimiter: simulationDeps?.rateLimiter ?? rateLimiter,
+      });
       return;
     }
   }
@@ -403,7 +435,10 @@ async function handleRequest(
           res,
           match.scenarioId,
           sendJson,
-          simulationDeps,
+          {
+            ...simulationDeps,
+            rateLimiter: simulationDeps?.rateLimiter ?? rateLimiter,
+          },
         );
         return;
       }
@@ -483,7 +518,10 @@ async function handleRequest(
     applyCorsHeaders(res, corsHeaders);
 
     if (method === "POST") {
-      await handleChatQuery(req, res, sendJson, chatQueryDeps);
+      await handleChatQuery(req, res, sendJson, {
+        ...chatQueryDeps,
+        rateLimiter: chatQueryDeps?.rateLimiter ?? rateLimiter,
+      });
       return;
     }
   }
@@ -510,10 +548,36 @@ async function handleRequest(
           res,
           match.telemetrySourceId,
           sendJson,
-          telemetryIngestDeps,
+          {
+            ...telemetryIngestDeps,
+            rateLimiter: telemetryIngestDeps?.rateLimiter ?? rateLimiter,
+          },
         );
         return;
       }
+    }
+  }
+
+  if (isCostDashboardPath(path)) {
+    const origin = headerValue(req.headers.origin);
+    const corsHeaders = corsHeadersForAllowedOrigin(origin, allowedWebOrigins);
+
+    if (method === "OPTIONS") {
+      const preflight = githubInstallationPreflight(origin, allowedWebOrigins);
+      applyCorsHeaders(res, preflight.headers);
+      res.writeHead(preflight.status, responseHeaders({}));
+      res.end();
+      return;
+    }
+
+    applyCorsHeaders(res, corsHeaders);
+
+    if (method === "GET") {
+      await handleGetOrganizationCosts(req, res, url, sendJson, {
+        ...costDashboardDeps,
+        rateLimiter: costDashboardDeps?.rateLimiter ?? rateLimiter,
+      });
+      return;
     }
   }
 
@@ -681,7 +745,8 @@ function isKnownPath(path: string): boolean {
     isSimulationGetPath(path) ||
     isSimulationResultsGetPath(path) ||
     isChatQueryPath(path) ||
-    isTelemetryIngestPath(path)
+    isTelemetryIngestPath(path) ||
+    isCostDashboardPath(path)
   );
 }
 

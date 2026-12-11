@@ -40,6 +40,11 @@ import {
 import { hasAllowedRole, MUTATION_ROLES } from "../auth/rbac.ts";
 import { redactForLog } from "../github/redact.ts";
 import {
+  enforceOrganizationRateLimit,
+  type OrganizationRateLimiter,
+} from "../rate-limit/limiter.ts";
+import { getApiRateLimiter } from "../rate-limit/redis.ts";
+import {
   isUuid,
   parseCreateScenarioBody,
   parseRunScenarioBody,
@@ -85,6 +90,7 @@ export interface SimulationHandlerDependencies {
     targetNodeId: string,
   ) => Promise<{ analysisRunId: string } | null>;
   pool?: pg.Pool;
+  rateLimiter?: OrganizationRateLimiter;
 }
 
 class PayloadTooLargeError extends Error {
@@ -269,6 +275,17 @@ export async function handleCreateScenario(
         message: "Internal server error.",
       },
     });
+    return;
+  }
+
+  const allowed = await enforceOrganizationRateLimit({
+    res,
+    organizationId: user.organizationId,
+    policy: "simulation_run",
+    limiter: deps?.rateLimiter ?? getApiRateLimiter(),
+    sendJson,
+  });
+  if (!allowed) {
     return;
   }
 
@@ -574,6 +591,17 @@ export async function handleRunScenario(
         message: "Internal server error.",
       },
     });
+    return;
+  }
+
+  const allowed = await enforceOrganizationRateLimit({
+    res,
+    organizationId: user.organizationId,
+    policy: "simulation_run",
+    limiter: deps?.rateLimiter ?? getApiRateLimiter(),
+    sendJson,
+  });
+  if (!allowed) {
     return;
   }
 

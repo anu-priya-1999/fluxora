@@ -17,6 +17,11 @@ import {
   type ClerkGithubIdentity,
 } from "../auth/clerk.ts";
 import { ADMIN_ROLES, hasAllowedRole } from "../auth/rbac.ts";
+import {
+  enforceOrganizationRateLimit,
+  type OrganizationRateLimiter,
+} from "../rate-limit/limiter.ts";
+import { getApiRateLimiter } from "../rate-limit/redis.ts";
 import type { GithubAppConfig } from "../github/config.ts";
 import { GithubRepositoryRequestError } from "../github/repository-client.ts";
 import { parseClerkGithubUserId } from "../github/installation-id.ts";
@@ -36,6 +41,7 @@ export interface ConnectRepositoryHandlerDependencies {
   provisionGithubUser?: typeof provisionGithubUser;
   getUserById?: typeof getUserById;
   connectRepository?: typeof connectRepository;
+  rateLimiter?: OrganizationRateLimiter;
 }
 
 export async function handleConnectRepository(
@@ -156,6 +162,17 @@ export async function handleConnectRepository(
           message: "Only organization owners or admins can connect repositories.",
         },
       });
+      return;
+    }
+
+    const allowed = await enforceOrganizationRateLimit({
+      res,
+      organizationId: user.organizationId,
+      policy: "repository_connect",
+      limiter: deps?.rateLimiter ?? getApiRateLimiter(),
+      sendJson,
+    });
+    if (!allowed) {
       return;
     }
 

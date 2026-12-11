@@ -35,6 +35,11 @@ import {
 import { hasAllowedRole, MUTATION_ROLES, READ_ROLES } from "../auth/rbac.ts";
 import { redactForLog } from "../github/redact.ts";
 import {
+  enforceOrganizationRateLimit,
+  type OrganizationRateLimiter,
+} from "../rate-limit/limiter.ts";
+import { getApiRateLimiter } from "../rate-limit/redis.ts";
+import {
   ImpactRequestValidationError,
   isUuid,
   parseAnalyzeImpactBody,
@@ -55,6 +60,7 @@ export interface ImpactAnalysisHandlerDependencies {
   listImpactFindingEvidence?: typeof listImpactFindingEvidence;
   getAIAnalysisBySubject?: typeof getAIAnalysisBySubject;
   pool?: pg.Pool;
+  rateLimiter?: OrganizationRateLimiter;
 }
 
 class PayloadTooLargeError extends Error {
@@ -219,6 +225,17 @@ export async function handleAnalyzePullRequestImpact(
         message: "Internal server error.",
       },
     });
+    return;
+  }
+
+  const allowed = await enforceOrganizationRateLimit({
+    res,
+    organizationId: user.organizationId,
+    policy: "impact_analysis",
+    limiter: deps?.rateLimiter ?? getApiRateLimiter(),
+    sendJson,
+  });
+  if (!allowed) {
     return;
   }
 

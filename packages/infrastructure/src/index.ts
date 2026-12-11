@@ -1,5 +1,6 @@
 export type {
   RedisClient,
+  RedisRateLimitIncrementResult,
   RedisSetOptions,
 } from "./redis/client.ts";
 

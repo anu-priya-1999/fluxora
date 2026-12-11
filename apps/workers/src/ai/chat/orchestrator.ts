@@ -114,6 +114,7 @@ interface UsageAccumulator {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
+  costUnavailable: boolean;
   latencyMs: number;
   gatewayCalls: number;
   usedFallback: boolean;
@@ -128,6 +129,9 @@ function accumulateGatewayResponse(
   acc.inputTokens += res.inputTokens ?? 0;
   acc.outputTokens += res.outputTokens ?? 0;
   acc.costUsd += res.costUsd ?? 0;
+  if (res.costUsd === null) {
+    acc.costUnavailable = true;
+  }
   acc.latencyMs += res.latencyMs;
   acc.gatewayCalls += 1;
   acc.usedFallback = acc.usedFallback || res.usedFallback;
@@ -190,6 +194,7 @@ export async function orchestrateChatQuery(
     inputTokens: 0,
     outputTokens: 0,
     costUsd: 0,
+    costUnavailable: false,
     latencyMs: 0,
     gatewayCalls: 0,
     usedFallback: false,
@@ -497,6 +502,9 @@ export async function orchestrateChatQuery(
             validationAttempts: validationResult.attempts,
             usedFallback: usage.usedFallback,
             provider: providerUsed,
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            ...(usage.costUnavailable ? { costUnavailable: true } : {}),
             toolActivity: toolCtx.toolActivity,
             totalToolCalls,
           },
@@ -541,6 +549,9 @@ export async function orchestrateChatQuery(
           validationAttempts: validationResult.attempts,
           usedFallback: usage.usedFallback,
           provider: providerUsed,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          ...(usage.costUnavailable ? { costUnavailable: true } : {}),
           toolActivity: toolCtx.toolActivity,
           totalToolCalls,
         },
@@ -585,6 +596,9 @@ export async function orchestrateChatQuery(
           ...(sessionId ? { sessionId } : {}),
           gatewayCalls: usage.gatewayCalls,
           usedFallback: usage.usedFallback,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          ...(usage.costUnavailable ? { costUnavailable: true } : {}),
           toolActivity: toolCtx.toolActivity,
         },
         errorMessage: sanitized,

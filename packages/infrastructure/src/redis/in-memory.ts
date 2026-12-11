@@ -1,5 +1,6 @@
 import type {
   RedisClient,
+  RedisRateLimitIncrementResult,
   RedisSetOptions,
 } from "./client.ts";
 
@@ -79,6 +80,49 @@ export class InMemoryRedisAdapter implements RedisClient {
     entry.value = String(next);
 
     return next;
+  }
+
+  async incrementWithWindow(
+    key: string,
+    windowSeconds: number,
+  ): Promise<RedisRateLimitIncrementResult> {
+    if (!Number.isInteger(windowSeconds) || windowSeconds <= 0) {
+      throw new Error("windowSeconds must be a positive integer");
+    }
+
+    const now = Date.now();
+    const entry = this.getEntry(key);
+
+    if (!entry) {
+      this.store.set(key, {
+        value: "1",
+        expiresAt: now + windowSeconds * 1000,
+      });
+
+      return {
+        count: 1,
+        ttlSeconds: windowSeconds,
+      };
+    }
+
+    const current = Number(entry.value);
+    if (!Number.isInteger(current)) {
+      throw new Error(`Redis value is not an integer: ${key}`);
+    }
+
+    const next = current + 1;
+    entry.value = String(next);
+
+    if (entry.expiresAt === null) {
+      entry.expiresAt = now + windowSeconds * 1000;
+    }
+
+    const ttlSeconds = Math.max(1, Math.ceil((entry.expiresAt - now) / 1000));
+
+    return {
+      count: next,
+      ttlSeconds,
+    };
   }
 
   async expire(key: string, ttlSeconds: number): Promise<boolean> {

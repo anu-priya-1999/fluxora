@@ -44,3 +44,4 @@ export * from "./simulation.ts";
 export * from "./simulation-rules.ts";
 export * from "./ai.ts";
 export * from "./telemetry.ts";
+export * from "./cost.ts";

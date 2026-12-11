@@ -172,3 +172,29 @@ test("cached secrets client caches values until TTL expires", async () => {
 
   assert.equal(calls, 2);
 });
+
+test("in-memory redis incrementWithWindow atomically increments and preserves TTL", async () => {
+  const redis = new InMemoryRedisAdapter();
+
+  const first = await redis.incrementWithWindow("org:org-1:rate-limit:chat_query", 60);
+  assert.equal(first.count, 1);
+  assert.equal(first.ttlSeconds, 60);
+
+  const concurrent = await Promise.all(
+    Array.from({ length: 5 }, () =>
+      redis.incrementWithWindow("org:org-1:rate-limit:chat_query", 60),
+    ),
+  );
+  assert.deepEqual(
+    concurrent.map((r) => r.count),
+    [2, 3, 4, 5, 6],
+  );
+  assert.ok(concurrent.every((r) => r.ttlSeconds > 0 && r.ttlSeconds <= 60));
+
+  await assert.rejects(
+    () => redis.incrementWithWindow("org:org-1:rate-limit:chat_query", 0),
+    /positive integer/,
+  );
+
+  await redis.close();
+});

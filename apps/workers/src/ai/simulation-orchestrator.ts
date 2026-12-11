@@ -484,6 +484,9 @@ export async function orchestrateSimulationNarration(
     const totalTokens = inputTokens + outputTokens;
     const totalCostUsd =
       (initialResponse.costUsd ?? 0) + (finalRetryResponse?.costUsd ?? 0);
+    const costUnavailable =
+      initialResponse.costUsd === null ||
+      (finalRetryResponse !== null && finalRetryResponse.costUsd === null);
     const totalLatencyMs =
       initialResponse.latencyMs + (finalRetryResponse ? finalRetryResponse.latencyMs : 0);
     const modelUsed = finalRetryResponse ? finalRetryResponse.model : initialResponse.model;
@@ -524,6 +527,9 @@ export async function orchestrateSimulationNarration(
           attempts: totalAttempts,
           usedFallback,
           provider: finalRetryResponse ? finalRetryResponse.provider : initialResponse.provider,
+          inputTokens,
+          outputTokens,
+          ...(costUnavailable ? { costUnavailable: true } : {}),
           usageBreakdown: {
             initial: {
               inputTokens: initialResponse.inputTokens ?? 0,
