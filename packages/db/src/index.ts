@@ -132,4 +132,5 @@ export * from "./repositories/ai-analysis.ts";
 export * from "./repositories/telemetry.ts";
 export * from "./repositories/telemetry-correlation.ts";
 export * from "./repositories/runtime-enrichment.ts";
+export * from "./repositories/outbox-replay.ts";
 
