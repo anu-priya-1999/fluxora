@@ -244,7 +244,7 @@ Broken into phases; each phase's features are further broken into small, sequent
 4. [ ] Full security review pass against `11-security-architecture.md` as a checklist; penetration-test the sandboxed analysis execution path specifically. (Global Step 75 — code-level remediations & penetration tests implemented and hardened: secret-stripped `--max-old-space-size` `SIGKILL`-terminable analysis subprocess with abort/cleanup race fixes, bounded config validation, and runtime untrusted-output schema validation in `apps/workers/src/analyze/sandbox.ts`; pre-strip archive path/compression/metadata/duplicate hardening in `apps/workers/src/ingest/archive.ts`; iterative Tree-sitter traversal; separated `READ_ROLES`/`MUTATION_ROLES`/`ADMIN_ROLES` API RBAC checks in `apps/api/src/auth/rbac.ts`; transactional durable audit logging + explicit role-prerequisite `0038_audit_log.sql` migration; expanded log redaction, Redis key-delimiter validation, and AI orchestrator limit clamping; **remains `[ ]` / NOT READY FOR PRODUCTION** because OS-level container/network/filesystem sandboxing per §11.7 and KMS envelope encryption per §11.2/§11.3 are not yet deployed or verified.)
 5. [x] Build out cost dashboards (`16-cost-model.md §16.6`) and per-organization rate limiting enforcement. (Global Step 76 — tenant-scoped `BEGIN READ ONLY` + PostgreSQL RLS cost aggregation in `packages/db/src/repositories/cost.ts`, `DefaultModelPricingRegistry` preservation + worker `costUnavailable` metadata in `apps/workers/src/ai/`, configurable infrastructure rates without invented prices, owner/admin-only `GET /api/v1/costs` + `/dashboard/costs` UI, atomic Redis Lua `incrementWithWindow` in `packages/infrastructure`, fail-closed per-organization rate limiting across expensive API routes with `Retry-After` / OTLP `RESOURCE_EXHAUSTED`, bounded OTel metrics, and unit/PostgreSQL RLS/API/web tests.)
 6. [x] Formalize on-call/alerting thresholds from the observability metrics already being collected since Phase 1. (Global Step 77 — resolved worker OpenTelemetry SDK bootstrap gap via `apps/workers/src/telemetry.ts`, `apps/workers/src/shutdown.ts`, `apps/workers/src/run.ts`, `apps/workers/package.json`, and `apps/workers/src/telemetry.test.ts` reusing `@fluxora/observability`; verified actual metric call sites across AI gateway, DB routing/pool, and rate limiting; formalized provisional alert matrix, severity model, critical runbooks, and explicit observability/alert-delivery coverage gaps in `docs/operations/on-call-alerting.md` and `docs/architecture/13-deployment-architecture.md`; production alert evaluation and paging remain unprovisioned/external.)
-7. Disaster-recovery drill: restore from backup, replay job queue from outbox, verify data consistency.
+7. [x] Disaster-recovery drill: restore from backup, replay job queue from outbox, verify data consistency. (Global Step 78 — Migration `0039_outbox_replay_ledger.sql`, `packages/db/src/repositories/outbox-replay.ts` with explicit `repository.indexed` -> `repository.analyze` allowlist, isolated local DR drill `scripts/disaster-recovery/drill.ts` using `pg_dump`/`pg_restore` + `FilesystemObjectStorage` SHA-256 verification + `JobWorker` + `fluxora_app`/`fluxora_worker` RLS verification; chronological isolated local-drill RTOs: `4,948 ms` original drill [historical, `2,872 ms` `pg_restore`], `4,861 ms` first corrective drill [historical], and `4,782 ms` latest successful end-to-end drill [`2026-12-13`] on PostgreSQL `18.6` with `234,210`-byte archive, `461` archive TOC entries, `3` snapshot objects verified, `39` schema migrations, `1` recovered job processed, `0` duplicate job/event keys, `0` invalid running leases, `0` inconsistent job timestamps, `fluxora_app` and `fluxora_worker` RLS verified, `2,650 ms` restore-only duration, `1,423 ms` backup duration, `1,431 ms` fixture-to-backup-completion elapsed time, and `localRpoMeasured: false`; documented in `docs/operations/disaster-recovery.md`. Production guarantees, scheduled backups, PITR, and S3 versioning/CRR remain unconfigured.)
 
 **Acceptance criteria:** The system survives a load test at ~10x the expected initial customer volume without correctness regressions; security checklist fully passed; DR drill succeeds within target RTO/RPO.
 **Dependencies:** Phase 10 (or can run partially in parallel with it).
@@ -252,7 +252,218 @@ Broken into phases; each phase's features are further broken into small, sequent
 
 ---
 
-## Phase 12 — Portfolio/demo polish
+## Phase 12 — Production Readiness & Launch (Pre-AWS Engineering & Local Verification)
+
+**Goal:** Close every P0 launch blocker and P1 operational/validation gap at the **cloud-independent application, container, IaC-definition, and local-verification layer** so Fluxora is ready for post-Step-96 AWS provisioning under [`ADR-027`](ADR-027-production-architecture.md) and [`docs/operations/production-readiness-assessment.md`](../operations/production-readiness-assessment.md).
+
+**Non-Negotiable Sequencing & Invariants:**
+- **All 96 Global Steps (Phase 12 Steps 79–91 + Phase 13 Steps 92–96) MUST complete before beginning AWS provisioning or live AWS integration.**
+- **Before Global Step 96 (`$0.00` AWS spend):** No AWS infrastructure provisioning, no paid AWS resources, no live AWS KMS integration, no live ECS/Fargate deployment, no AWS-dependent production integration, and no AWS experiments that create billable resources. Steps 80–91 deliver cloud-independent application abstractions, security controls, local providers, deterministic/adversarial tests, simulations, and statically validated IaC/container definitions.
+- **Remediation Dependencies (A, B, C):**
+  - **Remediation A (Secure Broker/Task Auth — Step 82)** & **Remediation B (Untrusted Analysis Workload Isolation — Step 82):** Workload isolation requires zero-credential execution in the `analysis` boundary, which depends on secure task-specific broker/task mutual authentication so no reusable bearer secrets or inherited credentials are needed in `containerOverrides`.
+  - **Remediation C (Envelope Encryption — Step 83)** & **Remediations A/B:** Trusted broker/worker credential protection (`telemetry_sources`, GitHub/LLM secrets) depends on the cloud-independent `KeyProvider` / envelope encryption contract, and least-privilege key-use authorization explicitly excludes the isolated `analysis` workload from any key-provider access.
+- Historical steps 1–78 remain intact. Deterministic core, `EvidenceWriter`, and `FORCE ROW LEVEL SECURITY` invariants remain unchanged.
+
+**Steps:**
+
+1. **Global Step 79 — `ADR-027`: Production Architecture and Infrastructure Decisions:**
+   - **Objective:** Establish the complete, evidence-backed production architecture, three-option comparison, AWS credit budget ($195 ceiling / $156 planned / $39 reserve), workload cost models, health-check contract, and measurable launch gates before provisioning or coding cloud integrations.
+   - **Files/Packages:** `docs/architecture/ADR-027-production-architecture.md`, `docs/architecture/18-decision-log.md`, `docs/architecture/17-implementation-roadmap.md`, `docs/operations/production-readiness-assessment.md`, `docs/DESIGN.md`.
+   - **Scope / Non-Goals:** Architecture research, cost modeling, and roadmap finalization only; **no** AWS provisioning, Paid Plan upgrades, or application code changes.
+   - **Dependencies:** Completed production-readiness assessment (`docs/operations/production-readiness-assessment.md`) and Step 78 DR baseline.
+   - **External Infrastructure:** None provisioned (owner review/approval required for `ADR-027` items).
+   - **Estimated AWS Credit Consumption:** `$0.00` (research & documentation only).
+   - **Estimated Operating-Cost Impact:** Establishes Option B (~$224.73/mo Small Initial Prod ARM baseline in `us-east-1`, vs. ~$260.74/mo in `ap-south-1`, post-credits).
+   - **Acceptance Criteria:** `ADR-027` authored with `Proposed` status for all 23 decisions, credit/plan restrictions documented, and all 96 Global Steps finalized without duplicates or gaps.
+   - **Security Invariants:** Preserves deterministic core, `EvidenceWriter`, `FORCE RLS`, and zero credential exposure.
+   - **Test / Verification Commands:** `git diff --check`.
+   - **Operational Verification:** Architecture & budget review sign-off by owner.
+   - **Completion Evidence:** Merged `ADR-027-production-architecture.md` and updated roadmap/audit docs.
+
+2. **Global Step 80 — Production IaC, IAM & Network Policy Definitions (Pre-AWS Static Validation Only):**
+   - **Objective:** Author reproducible Terraform IaC modules (`envs/staging`, `envs/production`, `scripts/teardown-staging.ps1`) defining VPC/private subnets, S3 Gateway Endpoint, Route 53 Resolver DNS Firewall, Fargate 1.4+ VPC Interface Endpoints (`ecr.api`, `ecr.dkr`, `logs`), ALB/WAF, least-privilege IAM Task/Execution Roles (`ecs:RunTask`/`ecs:DescribeTasks` scoped to Trusted Broker), ECR, RDS PostgreSQL 18 (`fluxora_app`, `fluxora_worker`, `fluxora_read_replica`, `fluxora_queue`), ElastiCache Valkey, and S3 buckets—validated **statically only** (`$0.00` AWS spend).
+   - **Files/Packages:** `infra/` (Terraform modules + `envs/staging` + `envs/production` + `scripts/teardown-staging.ps1`), `docs/architecture/13-deployment-architecture.md`.
+   - **Scope / Non-Goals:** Static IaC, IAM, and network policy definitions + `terraform validate`/`tfsec`/`checkov`; **no** `terraform apply`, **no** AWS account provisioning, and **no** billable resources before Step 96.
+   - **Dependencies:** Global Step 79 (`ADR-027`).
+   - **External Infrastructure:** None provisioned before Step 96 (AWS apply deferred to Post-Step-96 AWS Phase).
+   - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 Staging validation estimated at `~$5.00`).
+   - **Estimated Operating-Cost Impact:** Models base VPC/RDS/Valkey/ALB footprint (~$155/mo in Prod Multi-AZ; incurred only post-Step-96).
+   - **Acceptance Criteria:** `terraform fmt -check`, `terraform validate`, and `tfsec`/`checkov` pass locally with 0 high/critical findings.
+   - **Security Invariants:** Private data-tier subnets (no public RDS/Valkey), zero long-lived IAM keys, `FORCE RLS` runtime roles non-superuser.
+   - **Test / Verification Commands:** `terraform fmt -check`, `terraform validate`, `tfsec .` / `checkov`.
+   - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (Staging `terraform apply` + resource inventory + `teardown-staging.ps1`).
+   - **Completion Evidence:** Clean local IaC validation and security scan logs.
+
+3. **Global Step 81 — Production Containerization, Local Image Security & Next.js Security Configuration:**
+   - **Objective:** Build hardened, reproducible non-root multi-stage container images for API, Web, Workers, and Analysis Sandbox, plus `apps/web/next.config.ts` production security headers (`standalone` output, CSP, HSTS, `X-Frame-Options`, `X-Content-Type-Options`), verified locally (`$0.00` AWS spend).
+   - **Files/Packages:** `apps/api/Dockerfile`, `apps/workers/Dockerfile`, `apps/web/Dockerfile`, `apps/web/next.config.ts`, `.dockerignore`, `package.json`.
+   - **Scope / Non-Goals:** Local container builds, non-root UID enforcement, local Trivy vulnerability scanning, and Next.js security headers; **no** ECR push or Fargate deployment before Step 96.
+   - **Dependencies:** Global Steps 79, 80.
+   - **External Infrastructure:** None before Step 96 (ECR push & Fargate smoke boot deferred to Post-Step-96 AWS Phase).
+   - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 ECR/Fargate smoke estimated at `~$1.00`).
+   - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+   - **Acceptance Criteria:** All images build deterministically locally, run as non-root (`id -u != 0`), contain zero `.env` files/secrets, and pass local Trivy high/critical scan.
+   - **Security Invariants:** Secrets never baked into image layers (`13-deployment-architecture.md §13.6`).
+   - **Test / Verification Commands:** `docker build`, `trivy image`, `pnpm build`, `pnpm typecheck`, `pnpm lint`.
+   - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (ECR push + Staging Fargate smoke boot).
+   - **Completion Evidence:** Passing local container build logs, Trivy scan output, and non-root UID assertion.
+
+4. **Global Step 82 — Remediation A & B: Secure Broker/Task Auth & Untrusted Analysis Workload Isolation (Pre-AWS):**
+   - **Objective:** Split worker pools (`FLUXORA_WORKER_POOL`: `ingest`, `analysis`, `impact`, `simulation`, `ai`) and implement **Remediation A** (cloud-independent `BrokerAuthProtocol` mutual-authentication bootstrap replacing reusable `FLUXORA_TASK_TOKEN` env overrides, binding task identity to `organizationId`/`taskId`/`workloadType`/permitted operations, short-lived credentials, atomic replay prevention & revocation, credential redaction/logging restrictions) and **Remediation B** (isolated `analysis` execution boundary with no shared process/boundary with trusted API/broker/workers, non-privileged execution, read-only base filesystem where feasible, bounded `/tmp/analysis` scratch, CPU/memory/process-count/output/`<= 16 MiB`/time limits, strict egress policy contracts, zero inherited credentials, reliable termination/cleanup, and fail-closed production guard).
+   - **Files/Packages:** `apps/workers/src/analyze/sandbox.ts`, `apps/workers/src/analyze/sandbox-worker.ts`, `apps/workers/src/analyze/broker-auth.ts` (new), `apps/workers/src/handlers.ts`, `apps/workers/src/run.ts`, `apps/workers/src/analyze/sandbox-pentest.test.ts`.
+   - **Scope / Non-Goals:** Application-level broker/task auth protocol, worker pool separation, and local/Docker adversarial verification; **does not** alter Phase 3 AST parsing semantics, and **does not** claim local tests prove deployed Fargate microVM/VPC isolation (live Fargate/VPC/DNS Firewall validation is deferred to Post-Step-96 AWS Phase).
+   - **Dependencies:** Global Steps 80, 81 (and coordinates with Step 83 `KeyProvider` least-privilege exclusion so `analysis` has zero key-provider access).
+   - **External Infrastructure:** None before Step 96 (ECS Fargate `analysis` task, SG allowlisting, and Route 53 DNS Firewall deferred to Post-Step-96 AWS Phase).
+   - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 Fargate adversarial runs estimated at `~$2.50`).
+   - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+   - **Acceptance Criteria:** Local security tests pass for **forged identity, cross-tenant access, replay, expiry, and revocation** (Remediation A); local/containerized adversarial tests pass for **filesystem access, process isolation, network access, resource exhaustion, and cross-tenant isolation** (Remediation B); `repository.analyze` fails closed in `NODE_ENV=production` if OS isolation is unverified.
+   - **Security Invariants:** Customer repository code is never executed (`AGENTS.md §6`); `EvidenceWriter` and `FORCE RLS` preserved; zero reusable bearer tokens in env overrides.
+   - **Test / Verification Commands:** `pnpm --filter @fluxora/workers test`, `sandbox-pentest.test.ts`, local Docker `--network=none` + `--read-only` adversarial tests.
+   - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (live Staging ECS Fargate `analysis` task escape & DNS Firewall verification).
+   - **Completion Evidence:** Passing local broker-auth security tests and containerized adversarial test report (explicitly scoped as local/application verification).
+
+5. **Global Step 83 — Remediation C: Envelope Encryption Interface, Local Test Provider & Secrets Client Wiring (Pre-AWS):**
+   - **Objective:** Implement **Remediation C** via a cloud-independent `KeyProvider` / `EnvelopeEncryptor` interface in `packages/infrastructure`, AES-256-GCM authenticated encryption (`kms:v1:...`), per-operation DEK generation & encrypted-DEK storage contract, tenant/resource-bound AAD (`organizationId`, `resourceType`, `purpose`, `keyVersion`), key identifier/metadata tracking, key rotation & `re-encrypt` strategy, least-privilege key-use authorization contract (excluding `analysis`), plaintext DEK zeroing, fail-closed handling of unavailable providers/failed decryption/tampered ciphertext, a deterministic `LocalTestKeyProvider` for local testing (explicitly **not** proof of AWS KMS integration), and wire `SecretsClient` bootstrap into API/workers (skipping `.env` in production).
+   - **Files/Packages:** `packages/infrastructure/src/kms/` (new), `packages/infrastructure/src/secrets/`, `packages/db/src/repositories/telemetry.ts`, `apps/api/src/server.ts`, `apps/api/src/env.ts`, `apps/workers/src/run.ts`, `apps/workers/src/env.ts`, `apps/workers/src/ai/config.ts`.
+   - **Scope / Non-Goals:** Cloud-independent envelope encryption, `LocalTestKeyProvider`, rotation CLI/utility, cryptographic `audit_log` events, and `SecretsClient` startup wiring; **no** live AWS KMS CMK provisioning or AWS Secrets Manager API calls before Step 96.
+   - **Dependencies:** Global Step 80 (IAM/key-policy contracts) and coordinates with Step 82 (least-privilege exclusion of `analysis` pool).
+   - **External Infrastructure:** None before Step 96 (AWS KMS CMK & AWS Secrets Manager deferred to Post-Step-96 AWS Phase).
+   - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 KMS/Secrets validation estimated at `~$5.40`).
+   - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+   - **Acceptance Criteria:** `telemetry_sources.connection_config` encrypts/decrypts via `EnvelopeEncryptor` + `LocalTestKeyProvider` with tenant AAD; deterministic tests pass for **wrong-tenant context, incorrect keys, tampering, rotation, and access denial**; API/workers boot cleanly with `SecretsClient` in local tests without `.env`.
+   - **Security Invariants:** Plaintext credentials/DEKs never persisted or logged (`11-security-architecture.md §11.2/§11.3`); fail closed on provider outage.
+   - **Test / Verification Commands:** `pnpm --filter @fluxora/infrastructure test`, `pnpm --filter @fluxora/db test`, `pnpm typecheck`, `pnpm lint`.
+   - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (real AWS KMS CMK encrypt/decrypt, key rotation drill, and `.env`-free Fargate Secrets Manager boot).
+   - **Completion Evidence:** Passing local crypto/rotation/access-denial test suite (explicitly scoped as `LocalTestKeyProvider`, not live AWS KMS proof).
+
+6. **Global Step 84 — TLS in Transit & Encryption-at-Rest Enforcement (Pre-AWS Application Guards):**
+   - **Objective:** Enforce production TLS verification (`rejectUnauthorized: true` / RDS CA for PostgreSQL, `rediss://` for Redis) and S3 `ServerSideEncryption: "aws:kms"` + `SSEKMSKeyId` in code, failing closed on insecure endpoints (`$0.00` AWS spend).
+   - **Files/Packages:** `packages/db/src/pool.ts`, `packages/db/src/config.ts`, `packages/infrastructure/src/redis/node-redis.ts`, `packages/infrastructure/src/object-storage/s3.ts`, `packages/infrastructure/src/infrastructure.test.ts`.
+   - **Scope / Non-Goals:** Application-level fail-closed TLS/SSE checks & unit tests; preserves local unencrypted `docker-compose.yml` dev ergonomics; **no** live AWS RDS/Valkey/S3 calls before Step 96.
+   - **Dependencies:** Global Steps 80, 83.
+   - **External Infrastructure:** None before Step 96 (Staging RDS TLS, ElastiCache Valkey TLS, and S3 KMS bucket policy deferred to Post-Step-96 AWS Phase).
+   - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 Staging verification estimated at `~$1.00`).
+   - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+   - **Acceptance Criteria:** `NODE_ENV=production` rejects non-TLS Postgres/Redis URLs in unit tests; `S3ObjectStorage.put` sends `aws:kms` + `SSEKMSKeyId` in mocked/unit tests.
+   - **Security Invariants:** `11-security-architecture.md §11.8` encryption in transit and at rest; no URL/credential leakage in errors.
+   - **Test / Verification Commands:** `pnpm --filter @fluxora/infrastructure test`, `pnpm --filter @fluxora/db test`, `pnpm typecheck`.
+   - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (Staging TLS handshake & S3 `HeadObject` KMS check).
+   - **Completion Evidence:** Passing unit tests for fail-closed TLS and S3 SSE parameters.
+
+7. **Global Step 85 — Liveness/Readiness/Dependency Health Checks & Graceful HTTP/WebSocket Drain:**
+   - **Objective:** Separate `/livez` (process alive) and `/readyz` (primary DB, Redis, S3 + non-fatal replica lag status), wire `FluxoraWsServer.close()` with bounded drain timeout on `SIGINT`/`SIGTERM`, and add worker health probing (`$0.00` AWS spend).
+   - **Files/Packages:** `apps/api/src/http/server.ts`, `apps/api/src/server.ts`, `apps/api/src/ws/server.ts`, `apps/workers/src/run.ts`, `apps/workers/src/shutdown.ts`, `packages/db/src/pool.ts`.
+   - **Scope / Non-Goals:** Probe separation, `pg_last_xact_replay_timestamp()` replica lag check, and bounded WS/HTTP drain; preserves existing API auth/RBAC routes.
+   - **Dependencies:** Global Steps 80, 81.
+   - **External Infrastructure:** None before Step 96 (Staging ALB target-group health checks + ECS `stopTimeout` deferred to Post-Step-96 AWS Phase).
+   - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 Staging rolling-drain test estimated at `~$1.50`).
+   - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+   - **Acceptance Criteria:** Simulated DB/Redis failure flips `/readyz` to `503` while `/livez` stays `200`; `SIGTERM` closes WebSockets (`1001`) and drains HTTP within 15s in local integration tests.
+   - **Security Invariants:** `/readyz` never leaks connection strings, credentials, or stack traces.
+   - **Test / Verification Commands:** `pnpm --filter @fluxora/api test`, `pnpm --filter @fluxora/workers test`, `pnpm typecheck`.
+   - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (Staging ECS rolling deployment under active HTTP/WS traffic).
+   - **Completion Evidence:** Passing local API/WS drain integration tests.
+
+8. **Global Step 86 — Operational Telemetry, OTel Collector Config & Alert Rules (Pre-AWS):**
+   - **Objective:** Close telemetry coverage gaps in `docs/operations/on-call-alerting.md §7` (route 5xx, queue depth/age, worker outcomes/lease-loss, periodic replica lag, S3/Redis errors) and author OTel Collector, Grafana dashboard, and alert rule definitions verified locally (`$0.00` AWS spend).
+   - **Files/Packages:** `packages/observability/src/signals.ts`, `apps/api/src/http/server.ts`, `apps/workers/src/worker.ts`, `packages/db/src/pool.ts`, `packages/infrastructure/src/object-storage/s3.ts`, `packages/infrastructure/src/redis/node-redis.ts`, `infra/`, `docs/operations/on-call-alerting.md`.
+   - **Scope / Non-Goals:** Low-cardinality OTel instruments (never `organizationId` in metric labels) + local Collector/alert/dashboard configs; live Grafana/PagerDuty/CloudWatch deployment deferred to Post-Step-96 AWS Phase.
+   - **Dependencies:** Global Steps 80, 85.
+   - **External Infrastructure:** None before Step 96 (live OTel Collector on Fargate, Grafana Cloud, PagerDuty/Opsgenie, dead-man's switch deferred to Post-Step-96 AWS Phase).
+   - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 Collector/CloudWatch validation estimated at `~$3.60`).
+   - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+   - **Acceptance Criteria:** All §7 OTel instruments emit expected low-cardinality metrics locally; Collector and alert rule configs validate cleanly.
+   - **Security Invariants:** Low-cardinality dimensions only (`on-call-alerting.md §1`).
+   - **Test / Verification Commands:** `pnpm --filter @fluxora/observability test`, `pnpm test`, `pnpm typecheck`.
+   - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (live Staging alert-firing and PagerDuty/Opsgenie delivery receipt).
+   - **Completion Evidence:** Unit test results and validated Collector/alert rule definitions.
+
+9. **Global Step 87 — Backup/PITR/Object-Lock Automation & Local DR Drill Hardening (Pre-AWS):**
+   - **Objective:** Author RDS backup/WAL/PITR, cross-region snapshot copy, S3 Versioning + Object Lock + CRR IaC/automation scripts and dry-run verification against `ADR-027` targets (`RTO <= 1h`, `RPO <= 5m`), verified locally (`$0.00` AWS spend).
+   - **Files/Packages:** `infra/`, `scripts/disaster-recovery/`, `docs/operations/disaster-recovery.md`.
+   - **Scope / Non-Goals:** DR automation scripts, retention/Object Lock definitions, and local DR drill tests; live AWS RDS PITR / S3 CRR / Object Lock provisioning and live Staging PITR drill deferred to Post-Step-96 AWS Phase.
+   - **Dependencies:** Global Steps 80, 84, 86.
+   - **External Infrastructure:** None before Step 96 (RDS PITR, `us-west-2` S3 Object Lock vault & CRR bucket deferred to Post-Step-96 AWS Phase).
+   - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 Staging PITR/CRR drill estimated at `~$5.50`).
+   - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+   - **Acceptance Criteria:** `pnpm dr:drill --dry-run` and local DR test suite pass with 0 duplicate jobs or RLS regressions.
+   - **Security Invariants:** `outbox_replay_records` idempotency, SHA-256 snapshot verification, `FORCE RLS` verified post-restore.
+   - **Test / Verification Commands:** `pnpm dr:drill --dry-run`, `pnpm --filter @fluxora/db test`.
+   - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (signed-off Staging PITR + outbox replay drill under concurrent writes).
+   - **Completion Evidence:** Passing local DR dry-run/test logs and validated IaC/automation scripts.
+
+10. **Global Step 88 — Worker Concurrency, Connection-Pool Tuning, Retries & Dependency Resilience:**
+    - **Objective:** Make primary DB pool size configurable (`DATABASE_MAX_POOL_SIZE`), add bounded concurrent job slots with backpressure in `JobWorker`, and add explicit timeouts/retries/circuit-breaker bounds on Redis and S3 clients (`$0.00` AWS spend).
+    - **Files/Packages:** `packages/db/src/pool.ts`, `packages/db/src/config.ts`, `apps/workers/src/worker.ts`, `packages/infrastructure/src/redis/node-redis.ts`, `packages/infrastructure/src/object-storage/s3.ts`.
+    - **Scope / Non-Goals:** Pool/concurrency tuning and dependency resilience; preserves `JobLeaseLostError` abort semantics and fail-closed `503` rate limiting.
+    - **Dependencies:** Global Steps 82, 85.
+    - **External Infrastructure:** None before Step 96 (Staging RDS & ElastiCache Valkey verification deferred to Post-Step-96 AWS Phase).
+    - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 Staging verification estimated at `~$1.60`).
+    - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+    - **Acceptance Criteria:** Simulated S3/Redis latency spikes time out cleanly in local tests without hanging worker event loops or exhausting DB `max_connections`.
+    - **Security Invariants:** Fail-closed rate limiting (`503`) preserved; `JobLeaseLostError` aborts in-flight work.
+    - **Test / Verification Commands:** `pnpm --filter @fluxora/db test`, `pnpm --filter @fluxora/workers test`, `pnpm --filter @fluxora/infrastructure test`.
+    - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (Staging verification under simulated Redis/S3 latency).
+    - **Completion Evidence:** Passing local concurrency and dependency-timeout test logs.
+
+11. **Global Step 89 — CI/CD Security Gates & Deployment/Rollback Workflow Definitions (Pre-AWS):**
+    - **Objective:** Harden `.github/workflows/ci.yml` (`pnpm audit`, CodeQL/Semgrep SAST, secret scanning, Trivy container scan, Redis CI service, `dr-drill.test.ts`, `eval:ai`) and author CD workflow definitions (`.github/workflows/cd-staging.yml`, `cd-production.yml` via GitHub Actions OIDC) with migration gating, smoke tests, and auto-rollback (`$0.00` AWS spend).
+    - **Files/Packages:** `.github/workflows/ci.yml`, `.github/workflows/cd-staging.yml` (new), `.github/workflows/cd-production.yml` (new), `vitest.config.ts`.
+    - **Scope / Non-Goals:** CI security gates and CD workflow definitions; live AWS OIDC deploy/rollback execution deferred to Post-Step-96 AWS Phase.
+    - **Dependencies:** Global Steps 80, 81, 85, 86.
+    - **External Infrastructure:** None before Step 96 (GitHub Actions OIDC IAM role & ECS deploy permissions deferred to Post-Step-96 AWS Phase).
+    - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 Staging CD deploy/rollback rehearsal estimated at `~$1.80`).
+    - **Estimated Operating-Cost Impact:** `$0.00` (GitHub Actions standard minutes).
+    - **Acceptance Criteria:** PRs fail on high/critical CVEs or leaked secrets; CI runs `dr-drill.test.ts` and Redis integration tests; CD workflow syntax validates cleanly.
+    - **Security Invariants:** Zero long-lived AWS keys in GitHub Secrets (OIDC only); `pnpm lint:evidence` hard gate preserved.
+    - **Test / Verification Commands:** `pnpm lint`, `pnpm lint:evidence`, `pnpm typecheck`, `pnpm test`, `pnpm audit`.
+    - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (live Staging CD deploy + rehearsed rollback workflow run).
+    - **Completion Evidence:** Passing CI security run and validated CD workflow files.
+
+12. **Global Step 90 — Local E2E, Load, Stress, Endurance & Failure-Injection Harnesses (Pre-AWS):**
+    - **Objective:** Build and validate Playwright E2E, load/soak, and failure-injection test harnesses locally against Docker Compose (Redis outage -> `503` recovery, worker `SIGKILL`, `LocalTestKeyProvider` key rotation, `10,000`-file / `100 MiB` local analysis) (`$0.00` AWS spend).
+    - **Files/Packages:** `tests/e2e/` (new), `scripts/load-tests/` (new), `docs/operations/production-readiness-assessment.md`.
+    - **Scope / Non-Goals:** Local/CI E2E, load, and chaos test suites; live AWS Staging load/soak/chaos deferred to Post-Step-96 AWS Phase.
+    - **Dependencies:** Global Steps 82–89.
+    - **External Infrastructure:** None before Step 96 (scaled AWS Staging environment deferred to Post-Step-96 AWS Phase).
+    - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 AWS Staging run estimated at `~$6.00`).
+    - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+    - **Acceptance Criteria:** Local E2E, load, and failure-injection harnesses pass with zero cross-tenant leakage or `EvidenceWriter` gaps.
+    - **Security Invariants:** Zero cross-tenant leakage, zero `EvidenceWriter` gaps, deterministic results under simulated load/faults.
+    - **Test / Verification Commands:** Playwright E2E, k6/autocannon local load scripts, local chaos injection scripts.
+    - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (live Staging load/soak/chaos/E2E report).
+    - **Completion Evidence:** Passing local E2E/load/chaos harness results (explicitly scoped as local pre-AWS verification).
+
+13. **Global Step 91 — Pre-AWS Readiness Audit & Gate Preparation (Pre-AWS Sign-Off):**
+    - **Objective:** Conduct pre-AWS Launch Readiness audit verifying all pre-Step-96 application security controls (Remediations A, B, C), local/containerized adversarial tests, CI gates, and AWS account eligibility/pricing checklists are complete, preparing for Phase 13 (Steps 92–96) and the Post-Step-96 AWS Phase (`$0.00` AWS spend).
+    - **Files/Packages:** `docs/operations/production-readiness-assessment.md`, `docs/DESIGN.md`.
+    - **Scope / Non-Goals:** Pre-AWS gate audit and readiness checklist; **no** AWS provisioning, **no** Paid Plan activation, and **no** production launch sign-off before Step 96 and the Post-Step-96 AWS Phase.
+    - **Dependencies:** Global Steps 79–90.
+    - **External Infrastructure:** None before Step 96 (Production environment deferred until after Step 96 and Post-Step-96 AWS validation).
+    - **Estimated AWS Credit Consumption:** `$0.00` before Step 96 (post-Step-96 final smoke verification estimated at `~$1.00`).
+    - **Estimated Operating-Cost Impact:** `$0.00` before Step 96.
+    - **Acceptance Criteria:** 100% of pre-Step-96 application, local security, and CI gates pass; all deferred AWS gates remain explicitly marked pending Post-Step-96 AWS Phase.
+    - **Security Invariants:** Local RLS, `EnvelopeEncryptor`, fail-closed TLS/SSE, and sandbox isolation contracts verified.
+    - **Test / Verification Commands:** `pnpm lint`, `pnpm lint:evidence`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
+    - **Operational Verification:** Deferred to Post-Step-96 AWS Phase (live production `/readyz`, telemetry heartbeat, KMS/Fargate/RLS verification).
+    - **Completion Evidence:** Pre-AWS readiness audit record in `docs/operations/production-readiness-assessment.md`.
+
+### Production Launch Gates (Mandatory Before General Availability)
+
+Fluxora **must not** be declared production-ready merely because unit tests pass or documentation exists. All five gates below must pass with observed operational evidence:
+
+1. **Gate 1 — Security & Tenant Isolation:** OS-level sandbox (`--network=none`/restrictive egress-allowlisted SG + no-NAT isolation, RO rootfs, non-root UID, cgroups) + adversarial escape tests pass; tenant authorization & `FORCE RLS` validated; KMS encrypt/decrypt + key rotation + revocation + cross-tenant AAD tamper test pass; TLS/SSE enforced; Secrets Manager live; CI security scans (`pnpm audit`, SAST, secret scan, Trivy) pass with 0 critical/high findings.
+2. **Gate 2 — Data Durability & Disaster Recovery:** Automated RDS backups + WAL/PITR, encrypted off-site immutable Object Lock backups, S3 Versioning + CRR active; outbox replay correctness & **Staging PITR drill under concurrent writes** meets `ADR-027` targets (`RTO <= 1h`, `RPO <= 5m`) with 0 RLS or checksum errors (preserving Step 78's finding that local RPO was not measured and local RTO was an isolated fixture drill).
+3. **Gate 3 — Observability & Incident Response:** Live OTel Collector, operational dashboards, alert evaluation, dead-man's switch, PagerDuty/Opsgenie paging verified via a live test page, and assigned on-call runbooks/escalation.
+4. **Gate 4 — Reliability & Scale Validation:** Workload-specific Staging validation: sustained concurrency (100 req/s API + concurrent `repository.analyze` including `10,000`-file / `100 MiB` repo), multi-hour endurance (4h+ soak with flat RSS), throughput, p50/p95/p99 latency (`< 250ms` p95 API reads, `< 1000ms` p99), error rate (`< 0.1%`), queue backlog/DB pool limits, and chaos recovery (RDS failover, Redis outage -> `503` recovery, worker `SIGKILL`).
+5. **Gate 5 — Release Safety & Rollback:** Reproducible CD pipeline passes `/livez`, `/readyz`, expand/contract migrations, smoke tests, Playwright E2E, and a rehearsed rollback in Staging with zero unintended production data loss.
+
+**Dependencies:** Phase 11 (Steps 72–78).
+**Risks:** AWS Free Plan service restrictions, credit exhaustion beyond $156, or KMS/sandbox runtime constraints delaying downstream IaC and validation steps. *Mitigation:* Lock `ADR-027` in Step 79, enforce pre-provisioning cost reviews before every step, and use ephemeral Staging with automated teardown.
+
+---
+
+## Phase 13 — Portfolio/demo polish *(shifted from unstarted Phase 12)*
 
 **Goal:** Package the MVP (Phases 1–9, plus whichever of 10/11 are relevant) as a compelling portfolio artifact.
 
@@ -266,3 +477,20 @@ Broken into phases; each phase's features are further broken into small, sequent
 **Acceptance criteria:** `22-definition-of-done.md` fully satisfied.
 **Demo outcome:** The `21-demo-script.md` runs cleanly, live, in front of an interviewer.
 **Dependencies:** Phase 9 minimum; 10/11 strengthen the story but aren't required for a compelling demo.
+
+---
+
+## Deferred Post-Step-96 Phase — AWS Provisioning, Live Integration & Production Validation
+
+> **Status:** `Deferred` (Must **NOT** begin until all **96 Global Steps**—including Phase 12 Steps 79–91 and Phase 13 Steps 92–96—are completed).
+>
+> **Credit & Plan Guardrail:** Governed by the **US$195.00** AWS credit ceiling (**$156.00** planned validation budget / **$39.00** protected reserve; **$35.90** line-item active spend + **$74.10** idle/debugging buffer = **$110.00** planned total). Requires pre-provisioning cost checks and explicit owner approval before Paid Plan activation or resource creation.
+
+**Deferred AWS Workstreams (Post-Step-96 Only):**
+1. [ ] **Account Eligibility & Pricing Verification:** Owner verifies all `Owner verification required` items in `ADR-027 §2.2` (Fargate launch eligibility, RDS PostgreSQL 18 Free Tier, ElastiCache 12-month Free Tier, KMS CMKs, Secrets Manager, ALB/Route 53/WAF), confirms credit balance, and approves Paid Plan upgrade where required.
+2. [ ] **AWS Infrastructure Provisioning (`terraform apply`):** Provision Staging/Production VPC, private subnets, S3 Gateway Endpoint, Fargate 1.4+ VPC Interface Endpoints (`ecr.api`, `ecr.dkr`, `logs`), ALB/WAF, ECR, RDS PostgreSQL 18, ElastiCache Valkey, S3 buckets, and AWS Budgets ($78/$125/$156 alerts), verifying `teardown-staging.ps1` cleanup.
+3. [ ] **AWS KMS Provisioning & Real Integration:** Provision AWS KMS CMKs and AWS Secrets Manager secrets, swap `LocalTestKeyProvider` for the real `AwsKmsKeyProvider`, verify `telemetry_sources` encryption/decryption, cross-tenant AAD tamper rejection, key rotation, and `.env`-free Fargate startup.
+4. [ ] **ECS/Fargate Workload Deployment & Isolation Validation:** Push container images to ECR, deploy split worker pools (`ingest`, `analysis`, `impact`, `simulation`, `ai`), and execute adversarial escape tests inside a real Fargate `analysis` Firecracker microVM (`readonlyRootFilesystem: true`, non-root UID, zero `taskRoleArn`, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` unset, cgroups).
+5. [ ] **Broker/Task Authentication Integration:** Validate the Remediation A mutual-auth bootstrap protocol on live ECS `RunTask`, `ecs:DescribeTasks` / CloudTrail redaction, ENI-IP binding, short TTL, atomic replay prevention, and post-exit revocation.
+6. [ ] **VPC Endpoints, DNS Firewall & Network Validation:** Validate `analysis` Security Group egress allowlisting (Broker `8443` + scoped VPC endpoints `443` only), no-NAT/no-IGW routing, and **Route 53 Resolver DNS Firewall** (`AmazonProvidedDNS` filtering returning `NXDOMAIN` for unauthorized domains).
+7. [ ] **Production Deployment, Monitoring & Disaster Recovery Validation:** Execute live `/readyz` rolling HTTP/WS drain behind ALB, OTel Collector -> Grafana Cloud + PagerDuty live test page, RDS PITR + S3 CRR/Object Lock concurrent-write DR drill (`RTO <= 1h`, `RPO <= 5m`), Staging load/soak/chaos validation, and final Launch Readiness Review sign-off.
