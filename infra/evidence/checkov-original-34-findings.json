@@ -1,0 +1,3965 @@
+{
+  "scanner": "checkov",
+  "checkov_version": "3.4.15",
+  "baseline_summary": {
+    "passed": 479,
+    "failed": 34,
+    "skipped": 0,
+    "note": "Original Step 80 baseline had 479 passed, 34 failed. Raw JSON from that pre-fix run was not archived on disk; 30 findings remain in checkov-post-fix.raw.json, 2 resolved findings were directly reproduced in Checkov 3.4.15 (CKV_AWS_293 on read_replica[0], CKV_AWS_158 on waf_logs), 1 resolved finding is documented from the ecs:DescribeTasks wildcard fix (CKV_AWS_356 on broker_task), and 1 pre-fix finding cannot be independently re-verified without fabricating unpreserved raw output."
+  },
+  "post_fix_summary": {
+    "passed": 488,
+    "failed": 30,
+    "skipped": 0,
+    "parsing_errors": 0,
+    "resource_count": 132,
+    "checkov_version": "3.4.15"
+  },
+  "reproduced_resolved_findings": [
+    {
+      "check_id": "CKV_AWS_293",
+      "bc_check_id": "BC_AWS_GENERAL_208",
+      "check_name": "Ensure that AWS database instances have deletion protection enabled",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "deletion_protection"
+        ]
+      },
+      "code_block": [
+        [
+          64,
+          "resource \"aws_db_instance\" \"read_replica\" {\n"
+        ],
+        [
+          65,
+          "  count               = var.create_read_replica ? 1 : 0\n"
+        ],
+        [
+          66,
+          "  identifier          = \"${var.name_prefix}-pg-replica\"\n"
+        ],
+        [
+          67,
+          "  replicate_source_db = aws_db_instance.primary.identifier\n"
+        ],
+        [
+          68,
+          "  instance_class      = var.replica_instance_class\n"
+        ],
+        [
+          69,
+          "\n"
+        ],
+        [
+          70,
+          "  storage_encrypted                   = true\n"
+        ],
+        [
+          71,
+          "  kms_key_id                          = var.kms_key_arn\n"
+        ],
+        [
+          72,
+          "  vpc_security_group_ids              = [var.database_security_group_id]\n"
+        ],
+        [
+          73,
+          "  parameter_group_name                = aws_db_parameter_group.this.name\n"
+        ],
+        [
+          74,
+          "  publicly_accessible                 = false\n"
+        ],
+        [
+          75,
+          "  auto_minor_version_upgrade          = true\n"
+        ],
+        [
+          76,
+          "  copy_tags_to_snapshot               = true\n"
+        ],
+        [
+          77,
+          "  deletion_protection                 = false\n"
+        ],
+        [
+          78,
+          "  skip_final_snapshot                 = true\n"
+        ],
+        [
+          79,
+          "  iam_database_authentication_enabled = true\n"
+        ],
+        [
+          80,
+          "  enabled_cloudwatch_logs_exports     = [\"postgresql\", \"upgrade\"]\n"
+        ],
+        [
+          81,
+          "\n"
+        ],
+        [
+          82,
+          "  performance_insights_enabled    = var.enable_performance_insights\n"
+        ],
+        [
+          83,
+          "  performance_insights_kms_key_id = var.enable_performance_insights ? var.kms_key_arn : null\n"
+        ],
+        [
+          84,
+          "\n"
+        ],
+        [
+          85,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          86,
+          "    Name = \"${var.name_prefix}-pg-replica\"\n"
+        ],
+        [
+          87,
+          "  })\n"
+        ],
+        [
+          88,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\database\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+      "repo_file_path": "/infra/modules/database/main.tf",
+      "file_line_range": [
+        64,
+        88
+      ],
+      "resource": "module.database.aws_db_instance.read_replica[0]",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.RDSInstanceDeletionProtection",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "prod",
+        "Name": "fluxora-prod-pg-replica"
+      },
+      "caller_file_path": "\\envs\\production\\main.tf",
+      "caller_file_line_range": [
+        70,
+        87
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/bc-aws-293",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_158",
+      "bc_check_id": "BC_AWS_GENERAL_85",
+      "check_name": "Ensure that CloudWatch Log Group is encrypted by KMS",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "kms_key_id"
+        ]
+      },
+      "code_block": [
+        [
+          212,
+          "resource \"aws_cloudwatch_log_group\" \"waf_logs\" {\n"
+        ],
+        [
+          213,
+          "  name              = \"aws-waf-logs-${var.name_prefix}\"\n"
+        ],
+        [
+          214,
+          "  retention_in_days = 365\n"
+        ],
+        [
+          215,
+          "  tags              = var.tags\n"
+        ],
+        [
+          216,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\edge\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf",
+      "repo_file_path": "/infra/modules/edge/main.tf",
+      "file_line_range": [
+        212,
+        216
+      ],
+      "resource": "module.edge.aws_cloudwatch_log_group.waf_logs",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.CloudWatchLogGroupKMSKey",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging"
+      },
+      "caller_file_path": "\\envs\\staging\\main.tf",
+      "caller_file_line_range": [
+        98,
+        109
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/ensure-that-cloudwatch-log-group-is-encrypted-by-kms",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf"
+    }
+  ],
+  "documented_resolved_findings": [
+    {
+      "check_id": "CKV_AWS_356",
+      "check_name": "Ensure no IAM policies documents allow \"*\" as a statement's resource for restrictable actions",
+      "repo_file_path": "/infra/modules/iam/main.tf",
+      "resource": "module.iam.aws_iam_policy_document.broker_task",
+      "severity": null,
+      "note": "Resolved by scoping ecs:DescribeTasks to arn:aws:ecs:<region>:<account>:task/<cluster>/* with ecs:cluster ArnEquals condition."
+    }
+  ],
+  "unpreserved_4th_finding": {
+    "check_id": null,
+    "severity": null,
+    "note": "1 of the 4 resolved findings from the original 34-finding run is not independently reconstructible because the original raw JSON was not preserved on disk."
+  },
+  "remaining_post_fix_findings": [
+    {
+      "check_id": "CKV_AWS_118",
+      "bc_check_id": "BC_AWS_LOGGING_28",
+      "check_name": "Ensure that enhanced monitoring is enabled for Amazon RDS instances",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "monitoring_interval"
+        ]
+      },
+      "code_block": [
+        [
+          24,
+          "resource \"aws_db_instance\" \"primary\" {\n"
+        ],
+        [
+          25,
+          "  identifier     = \"${var.name_prefix}-pg\"\n"
+        ],
+        [
+          26,
+          "  engine         = \"postgres\"\n"
+        ],
+        [
+          27,
+          "  engine_version = var.engine_version\n"
+        ],
+        [
+          28,
+          "  instance_class = var.instance_class\n"
+        ],
+        [
+          29,
+          "\n"
+        ],
+        [
+          30,
+          "  allocated_storage     = var.allocated_storage\n"
+        ],
+        [
+          31,
+          "  max_allocated_storage = var.max_allocated_storage\n"
+        ],
+        [
+          32,
+          "  storage_type          = \"gp3\"\n"
+        ],
+        [
+          33,
+          "  storage_encrypted     = true\n"
+        ],
+        [
+          34,
+          "  kms_key_id            = var.kms_key_arn\n"
+        ],
+        [
+          35,
+          "\n"
+        ],
+        [
+          36,
+          "  db_name                       = var.db_name\n"
+        ],
+        [
+          37,
+          "  username                      = var.master_username\n"
+        ],
+        [
+          38,
+          "  manage_master_user_password   = true\n"
+        ],
+        [
+          39,
+          "  master_user_secret_kms_key_id = var.kms_key_arn\n"
+        ],
+        [
+          40,
+          "\n"
+        ],
+        [
+          41,
+          "  db_subnet_group_name   = aws_db_subnet_group.this.name\n"
+        ],
+        [
+          42,
+          "  vpc_security_group_ids = [var.database_security_group_id]\n"
+        ],
+        [
+          43,
+          "  parameter_group_name   = aws_db_parameter_group.this.name\n"
+        ],
+        [
+          44,
+          "  publicly_accessible    = false\n"
+        ],
+        [
+          45,
+          "  multi_az               = var.multi_az\n"
+        ],
+        [
+          46,
+          "\n"
+        ],
+        [
+          47,
+          "  backup_retention_period             = var.backup_retention_period\n"
+        ],
+        [
+          48,
+          "  copy_tags_to_snapshot               = true\n"
+        ],
+        [
+          49,
+          "  deletion_protection                 = var.deletion_protection\n"
+        ],
+        [
+          50,
+          "  skip_final_snapshot                 = var.skip_final_snapshot\n"
+        ],
+        [
+          51,
+          "  final_snapshot_identifier           = var.skip_final_snapshot ? null : \"${var.name_prefix}-pg-final-snapshot\"\n"
+        ],
+        [
+          52,
+          "  auto_minor_version_upgrade          = true\n"
+        ],
+        [
+          53,
+          "  iam_database_authentication_enabled = true\n"
+        ],
+        [
+          54,
+          "  enabled_cloudwatch_logs_exports     = [\"postgresql\", \"upgrade\"]\n"
+        ],
+        [
+          55,
+          "\n"
+        ],
+        [
+          56,
+          "  performance_insights_enabled    = var.enable_performance_insights\n"
+        ],
+        [
+          57,
+          "  performance_insights_kms_key_id = var.enable_performance_insights ? var.kms_key_arn : null\n"
+        ],
+        [
+          58,
+          "\n"
+        ],
+        [
+          59,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          60,
+          "    Name = \"${var.name_prefix}-pg-primary\"\n"
+        ],
+        [
+          61,
+          "  })\n"
+        ],
+        [
+          62,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\database\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+      "repo_file_path": "/infra/modules/database/main.tf",
+      "file_line_range": [
+        24,
+        62
+      ],
+      "resource": "module.database.aws_db_instance.primary",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.RDSEnhancedMonitorEnabled",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-pg-primary"
+      },
+      "caller_file_path": "\\envs\\staging\\main.tf",
+      "caller_file_line_range": [
+        64,
+        79
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-logging-policies/ensure-that-enhanced-monitoring-is-enabled-for-amazon-rds-instances",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_118",
+      "bc_check_id": "BC_AWS_LOGGING_28",
+      "check_name": "Ensure that enhanced monitoring is enabled for Amazon RDS instances",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "monitoring_interval"
+        ]
+      },
+      "code_block": [
+        [
+          64,
+          "resource \"aws_db_instance\" \"read_replica\" {\n"
+        ],
+        [
+          65,
+          "  count               = var.create_read_replica ? 1 : 0\n"
+        ],
+        [
+          66,
+          "  identifier          = \"${var.name_prefix}-pg-replica\"\n"
+        ],
+        [
+          67,
+          "  replicate_source_db = aws_db_instance.primary.identifier\n"
+        ],
+        [
+          68,
+          "  instance_class      = var.replica_instance_class\n"
+        ],
+        [
+          69,
+          "\n"
+        ],
+        [
+          70,
+          "  storage_encrypted                   = true\n"
+        ],
+        [
+          71,
+          "  kms_key_id                          = var.kms_key_arn\n"
+        ],
+        [
+          72,
+          "  vpc_security_group_ids              = [var.database_security_group_id]\n"
+        ],
+        [
+          73,
+          "  parameter_group_name                = aws_db_parameter_group.this.name\n"
+        ],
+        [
+          74,
+          "  publicly_accessible                 = false\n"
+        ],
+        [
+          75,
+          "  auto_minor_version_upgrade          = true\n"
+        ],
+        [
+          76,
+          "  copy_tags_to_snapshot               = true\n"
+        ],
+        [
+          77,
+          "  deletion_protection                 = var.deletion_protection\n"
+        ],
+        [
+          78,
+          "  skip_final_snapshot                 = true\n"
+        ],
+        [
+          79,
+          "  iam_database_authentication_enabled = true\n"
+        ],
+        [
+          80,
+          "  enabled_cloudwatch_logs_exports     = [\"postgresql\", \"upgrade\"]\n"
+        ],
+        [
+          81,
+          "\n"
+        ],
+        [
+          82,
+          "  performance_insights_enabled    = var.enable_performance_insights\n"
+        ],
+        [
+          83,
+          "  performance_insights_kms_key_id = var.enable_performance_insights ? var.kms_key_arn : null\n"
+        ],
+        [
+          84,
+          "\n"
+        ],
+        [
+          85,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          86,
+          "    Name = \"${var.name_prefix}-pg-replica\"\n"
+        ],
+        [
+          87,
+          "  })\n"
+        ],
+        [
+          88,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\database\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+      "repo_file_path": "/infra/modules/database/main.tf",
+      "file_line_range": [
+        64,
+        88
+      ],
+      "resource": "module.database.aws_db_instance.read_replica[0]",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.RDSEnhancedMonitorEnabled",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "prod",
+        "Name": "fluxora-prod-pg-replica"
+      },
+      "caller_file_path": "\\envs\\production\\main.tf",
+      "caller_file_line_range": [
+        70,
+        87
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-logging-policies/ensure-that-enhanced-monitoring-is-enabled-for-amazon-rds-instances",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_157",
+      "bc_check_id": "BC_AWS_GENERAL_73",
+      "check_name": "Ensure that RDS instances have Multi-AZ enabled",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "multi_az"
+        ]
+      },
+      "code_block": [
+        [
+          64,
+          "resource \"aws_db_instance\" \"read_replica\" {\n"
+        ],
+        [
+          65,
+          "  count               = var.create_read_replica ? 1 : 0\n"
+        ],
+        [
+          66,
+          "  identifier          = \"${var.name_prefix}-pg-replica\"\n"
+        ],
+        [
+          67,
+          "  replicate_source_db = aws_db_instance.primary.identifier\n"
+        ],
+        [
+          68,
+          "  instance_class      = var.replica_instance_class\n"
+        ],
+        [
+          69,
+          "\n"
+        ],
+        [
+          70,
+          "  storage_encrypted                   = true\n"
+        ],
+        [
+          71,
+          "  kms_key_id                          = var.kms_key_arn\n"
+        ],
+        [
+          72,
+          "  vpc_security_group_ids              = [var.database_security_group_id]\n"
+        ],
+        [
+          73,
+          "  parameter_group_name                = aws_db_parameter_group.this.name\n"
+        ],
+        [
+          74,
+          "  publicly_accessible                 = false\n"
+        ],
+        [
+          75,
+          "  auto_minor_version_upgrade          = true\n"
+        ],
+        [
+          76,
+          "  copy_tags_to_snapshot               = true\n"
+        ],
+        [
+          77,
+          "  deletion_protection                 = var.deletion_protection\n"
+        ],
+        [
+          78,
+          "  skip_final_snapshot                 = true\n"
+        ],
+        [
+          79,
+          "  iam_database_authentication_enabled = true\n"
+        ],
+        [
+          80,
+          "  enabled_cloudwatch_logs_exports     = [\"postgresql\", \"upgrade\"]\n"
+        ],
+        [
+          81,
+          "\n"
+        ],
+        [
+          82,
+          "  performance_insights_enabled    = var.enable_performance_insights\n"
+        ],
+        [
+          83,
+          "  performance_insights_kms_key_id = var.enable_performance_insights ? var.kms_key_arn : null\n"
+        ],
+        [
+          84,
+          "\n"
+        ],
+        [
+          85,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          86,
+          "    Name = \"${var.name_prefix}-pg-replica\"\n"
+        ],
+        [
+          87,
+          "  })\n"
+        ],
+        [
+          88,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\database\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+      "repo_file_path": "/infra/modules/database/main.tf",
+      "file_line_range": [
+        64,
+        88
+      ],
+      "resource": "module.database.aws_db_instance.read_replica[0]",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.RDSMultiAZEnabled",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "prod",
+        "Name": "fluxora-prod-pg-replica"
+      },
+      "caller_file_path": "\\envs\\production\\main.tf",
+      "caller_file_line_range": [
+        70,
+        87
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/general-73",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_293",
+      "bc_check_id": "BC_AWS_GENERAL_208",
+      "check_name": "Ensure that AWS database instances have deletion protection enabled",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "deletion_protection"
+        ]
+      },
+      "code_block": [
+        [
+          24,
+          "resource \"aws_db_instance\" \"primary\" {\n"
+        ],
+        [
+          25,
+          "  identifier     = \"${var.name_prefix}-pg\"\n"
+        ],
+        [
+          26,
+          "  engine         = \"postgres\"\n"
+        ],
+        [
+          27,
+          "  engine_version = var.engine_version\n"
+        ],
+        [
+          28,
+          "  instance_class = var.instance_class\n"
+        ],
+        [
+          29,
+          "\n"
+        ],
+        [
+          30,
+          "  allocated_storage     = var.allocated_storage\n"
+        ],
+        [
+          31,
+          "  max_allocated_storage = var.max_allocated_storage\n"
+        ],
+        [
+          32,
+          "  storage_type          = \"gp3\"\n"
+        ],
+        [
+          33,
+          "  storage_encrypted     = true\n"
+        ],
+        [
+          34,
+          "  kms_key_id            = var.kms_key_arn\n"
+        ],
+        [
+          35,
+          "\n"
+        ],
+        [
+          36,
+          "  db_name                       = var.db_name\n"
+        ],
+        [
+          37,
+          "  username                      = var.master_username\n"
+        ],
+        [
+          38,
+          "  manage_master_user_password   = true\n"
+        ],
+        [
+          39,
+          "  master_user_secret_kms_key_id = var.kms_key_arn\n"
+        ],
+        [
+          40,
+          "\n"
+        ],
+        [
+          41,
+          "  db_subnet_group_name   = aws_db_subnet_group.this.name\n"
+        ],
+        [
+          42,
+          "  vpc_security_group_ids = [var.database_security_group_id]\n"
+        ],
+        [
+          43,
+          "  parameter_group_name   = aws_db_parameter_group.this.name\n"
+        ],
+        [
+          44,
+          "  publicly_accessible    = false\n"
+        ],
+        [
+          45,
+          "  multi_az               = var.multi_az\n"
+        ],
+        [
+          46,
+          "\n"
+        ],
+        [
+          47,
+          "  backup_retention_period             = var.backup_retention_period\n"
+        ],
+        [
+          48,
+          "  copy_tags_to_snapshot               = true\n"
+        ],
+        [
+          49,
+          "  deletion_protection                 = var.deletion_protection\n"
+        ],
+        [
+          50,
+          "  skip_final_snapshot                 = var.skip_final_snapshot\n"
+        ],
+        [
+          51,
+          "  final_snapshot_identifier           = var.skip_final_snapshot ? null : \"${var.name_prefix}-pg-final-snapshot\"\n"
+        ],
+        [
+          52,
+          "  auto_minor_version_upgrade          = true\n"
+        ],
+        [
+          53,
+          "  iam_database_authentication_enabled = true\n"
+        ],
+        [
+          54,
+          "  enabled_cloudwatch_logs_exports     = [\"postgresql\", \"upgrade\"]\n"
+        ],
+        [
+          55,
+          "\n"
+        ],
+        [
+          56,
+          "  performance_insights_enabled    = var.enable_performance_insights\n"
+        ],
+        [
+          57,
+          "  performance_insights_kms_key_id = var.enable_performance_insights ? var.kms_key_arn : null\n"
+        ],
+        [
+          58,
+          "\n"
+        ],
+        [
+          59,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          60,
+          "    Name = \"${var.name_prefix}-pg-primary\"\n"
+        ],
+        [
+          61,
+          "  })\n"
+        ],
+        [
+          62,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\database\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+      "repo_file_path": "/infra/modules/database/main.tf",
+      "file_line_range": [
+        24,
+        62
+      ],
+      "resource": "module.database.aws_db_instance.primary",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.RDSInstanceDeletionProtection",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-pg-primary"
+      },
+      "caller_file_path": "\\envs\\staging\\main.tf",
+      "caller_file_line_range": [
+        64,
+        79
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/bc-aws-293",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_353",
+      "bc_check_id": "BC_AWS_LOGGING_47",
+      "check_name": "Ensure that RDS instances have performance insights enabled",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "performance_insights_enabled"
+        ]
+      },
+      "code_block": [
+        [
+          24,
+          "resource \"aws_db_instance\" \"primary\" {\n"
+        ],
+        [
+          25,
+          "  identifier     = \"${var.name_prefix}-pg\"\n"
+        ],
+        [
+          26,
+          "  engine         = \"postgres\"\n"
+        ],
+        [
+          27,
+          "  engine_version = var.engine_version\n"
+        ],
+        [
+          28,
+          "  instance_class = var.instance_class\n"
+        ],
+        [
+          29,
+          "\n"
+        ],
+        [
+          30,
+          "  allocated_storage     = var.allocated_storage\n"
+        ],
+        [
+          31,
+          "  max_allocated_storage = var.max_allocated_storage\n"
+        ],
+        [
+          32,
+          "  storage_type          = \"gp3\"\n"
+        ],
+        [
+          33,
+          "  storage_encrypted     = true\n"
+        ],
+        [
+          34,
+          "  kms_key_id            = var.kms_key_arn\n"
+        ],
+        [
+          35,
+          "\n"
+        ],
+        [
+          36,
+          "  db_name                       = var.db_name\n"
+        ],
+        [
+          37,
+          "  username                      = var.master_username\n"
+        ],
+        [
+          38,
+          "  manage_master_user_password   = true\n"
+        ],
+        [
+          39,
+          "  master_user_secret_kms_key_id = var.kms_key_arn\n"
+        ],
+        [
+          40,
+          "\n"
+        ],
+        [
+          41,
+          "  db_subnet_group_name   = aws_db_subnet_group.this.name\n"
+        ],
+        [
+          42,
+          "  vpc_security_group_ids = [var.database_security_group_id]\n"
+        ],
+        [
+          43,
+          "  parameter_group_name   = aws_db_parameter_group.this.name\n"
+        ],
+        [
+          44,
+          "  publicly_accessible    = false\n"
+        ],
+        [
+          45,
+          "  multi_az               = var.multi_az\n"
+        ],
+        [
+          46,
+          "\n"
+        ],
+        [
+          47,
+          "  backup_retention_period             = var.backup_retention_period\n"
+        ],
+        [
+          48,
+          "  copy_tags_to_snapshot               = true\n"
+        ],
+        [
+          49,
+          "  deletion_protection                 = var.deletion_protection\n"
+        ],
+        [
+          50,
+          "  skip_final_snapshot                 = var.skip_final_snapshot\n"
+        ],
+        [
+          51,
+          "  final_snapshot_identifier           = var.skip_final_snapshot ? null : \"${var.name_prefix}-pg-final-snapshot\"\n"
+        ],
+        [
+          52,
+          "  auto_minor_version_upgrade          = true\n"
+        ],
+        [
+          53,
+          "  iam_database_authentication_enabled = true\n"
+        ],
+        [
+          54,
+          "  enabled_cloudwatch_logs_exports     = [\"postgresql\", \"upgrade\"]\n"
+        ],
+        [
+          55,
+          "\n"
+        ],
+        [
+          56,
+          "  performance_insights_enabled    = var.enable_performance_insights\n"
+        ],
+        [
+          57,
+          "  performance_insights_kms_key_id = var.enable_performance_insights ? var.kms_key_arn : null\n"
+        ],
+        [
+          58,
+          "\n"
+        ],
+        [
+          59,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          60,
+          "    Name = \"${var.name_prefix}-pg-primary\"\n"
+        ],
+        [
+          61,
+          "  })\n"
+        ],
+        [
+          62,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\database\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+      "repo_file_path": "/infra/modules/database/main.tf",
+      "file_line_range": [
+        24,
+        62
+      ],
+      "resource": "module.database.aws_db_instance.primary",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.RDSInstancePerformanceInsights",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-pg-primary"
+      },
+      "caller_file_path": "\\envs\\staging\\main.tf",
+      "caller_file_line_range": [
+        64,
+        79
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-logging-policies/bc-aws-353",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_157",
+      "bc_check_id": "BC_AWS_GENERAL_73",
+      "check_name": "Ensure that RDS instances have Multi-AZ enabled",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "multi_az"
+        ]
+      },
+      "code_block": [
+        [
+          24,
+          "resource \"aws_db_instance\" \"primary\" {\n"
+        ],
+        [
+          25,
+          "  identifier     = \"${var.name_prefix}-pg\"\n"
+        ],
+        [
+          26,
+          "  engine         = \"postgres\"\n"
+        ],
+        [
+          27,
+          "  engine_version = var.engine_version\n"
+        ],
+        [
+          28,
+          "  instance_class = var.instance_class\n"
+        ],
+        [
+          29,
+          "\n"
+        ],
+        [
+          30,
+          "  allocated_storage     = var.allocated_storage\n"
+        ],
+        [
+          31,
+          "  max_allocated_storage = var.max_allocated_storage\n"
+        ],
+        [
+          32,
+          "  storage_type          = \"gp3\"\n"
+        ],
+        [
+          33,
+          "  storage_encrypted     = true\n"
+        ],
+        [
+          34,
+          "  kms_key_id            = var.kms_key_arn\n"
+        ],
+        [
+          35,
+          "\n"
+        ],
+        [
+          36,
+          "  db_name                       = var.db_name\n"
+        ],
+        [
+          37,
+          "  username                      = var.master_username\n"
+        ],
+        [
+          38,
+          "  manage_master_user_password   = true\n"
+        ],
+        [
+          39,
+          "  master_user_secret_kms_key_id = var.kms_key_arn\n"
+        ],
+        [
+          40,
+          "\n"
+        ],
+        [
+          41,
+          "  db_subnet_group_name   = aws_db_subnet_group.this.name\n"
+        ],
+        [
+          42,
+          "  vpc_security_group_ids = [var.database_security_group_id]\n"
+        ],
+        [
+          43,
+          "  parameter_group_name   = aws_db_parameter_group.this.name\n"
+        ],
+        [
+          44,
+          "  publicly_accessible    = false\n"
+        ],
+        [
+          45,
+          "  multi_az               = var.multi_az\n"
+        ],
+        [
+          46,
+          "\n"
+        ],
+        [
+          47,
+          "  backup_retention_period             = var.backup_retention_period\n"
+        ],
+        [
+          48,
+          "  copy_tags_to_snapshot               = true\n"
+        ],
+        [
+          49,
+          "  deletion_protection                 = var.deletion_protection\n"
+        ],
+        [
+          50,
+          "  skip_final_snapshot                 = var.skip_final_snapshot\n"
+        ],
+        [
+          51,
+          "  final_snapshot_identifier           = var.skip_final_snapshot ? null : \"${var.name_prefix}-pg-final-snapshot\"\n"
+        ],
+        [
+          52,
+          "  auto_minor_version_upgrade          = true\n"
+        ],
+        [
+          53,
+          "  iam_database_authentication_enabled = true\n"
+        ],
+        [
+          54,
+          "  enabled_cloudwatch_logs_exports     = [\"postgresql\", \"upgrade\"]\n"
+        ],
+        [
+          55,
+          "\n"
+        ],
+        [
+          56,
+          "  performance_insights_enabled    = var.enable_performance_insights\n"
+        ],
+        [
+          57,
+          "  performance_insights_kms_key_id = var.enable_performance_insights ? var.kms_key_arn : null\n"
+        ],
+        [
+          58,
+          "\n"
+        ],
+        [
+          59,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          60,
+          "    Name = \"${var.name_prefix}-pg-primary\"\n"
+        ],
+        [
+          61,
+          "  })\n"
+        ],
+        [
+          62,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\database\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+      "repo_file_path": "/infra/modules/database/main.tf",
+      "file_line_range": [
+        24,
+        62
+      ],
+      "resource": "module.database.aws_db_instance.primary",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.RDSMultiAZEnabled",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-pg-primary"
+      },
+      "caller_file_path": "\\envs\\staging\\main.tf",
+      "caller_file_line_range": [
+        64,
+        79
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/general-73",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_91",
+      "bc_check_id": "BC_AWS_LOGGING_22",
+      "check_name": "Ensure the ELBv2 (Application/Network) has access logging enabled",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "access_logs/0/enabled/0"
+        ]
+      },
+      "code_block": [
+        [
+          1,
+          "resource \"aws_lb\" \"this\" {\n"
+        ],
+        [
+          2,
+          "  name                       = \"${var.name_prefix}-alb\"\n"
+        ],
+        [
+          3,
+          "  internal                   = false\n"
+        ],
+        [
+          4,
+          "  load_balancer_type         = \"application\"\n"
+        ],
+        [
+          5,
+          "  subnets                    = var.public_subnet_ids\n"
+        ],
+        [
+          6,
+          "  security_groups            = [var.alb_security_group_id]\n"
+        ],
+        [
+          7,
+          "  drop_invalid_header_fields = true\n"
+        ],
+        [
+          8,
+          "  enable_deletion_protection = var.enable_deletion_protection\n"
+        ],
+        [
+          9,
+          "\n"
+        ],
+        [
+          10,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          11,
+          "    Name = \"${var.name_prefix}-alb\"\n"
+        ],
+        [
+          12,
+          "  })\n"
+        ],
+        [
+          13,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\edge\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf",
+      "repo_file_path": "/infra/modules/edge/main.tf",
+      "file_line_range": [
+        1,
+        13
+      ],
+      "resource": "module.edge.aws_lb.this",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.ELBv2AccessLogs",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-alb"
+      },
+      "caller_file_path": "\\envs\\staging\\main.tf",
+      "caller_file_line_range": [
+        98,
+        109
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-logging-policies/bc-aws-logging-22",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_150",
+      "bc_check_id": "BC_AWS_NETWORKING_62",
+      "check_name": "Ensure that Load Balancer has deletion protection enabled",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "enable_deletion_protection"
+        ]
+      },
+      "code_block": [
+        [
+          1,
+          "resource \"aws_lb\" \"this\" {\n"
+        ],
+        [
+          2,
+          "  name                       = \"${var.name_prefix}-alb\"\n"
+        ],
+        [
+          3,
+          "  internal                   = false\n"
+        ],
+        [
+          4,
+          "  load_balancer_type         = \"application\"\n"
+        ],
+        [
+          5,
+          "  subnets                    = var.public_subnet_ids\n"
+        ],
+        [
+          6,
+          "  security_groups            = [var.alb_security_group_id]\n"
+        ],
+        [
+          7,
+          "  drop_invalid_header_fields = true\n"
+        ],
+        [
+          8,
+          "  enable_deletion_protection = var.enable_deletion_protection\n"
+        ],
+        [
+          9,
+          "\n"
+        ],
+        [
+          10,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          11,
+          "    Name = \"${var.name_prefix}-alb\"\n"
+        ],
+        [
+          12,
+          "  })\n"
+        ],
+        [
+          13,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\edge\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf",
+      "repo_file_path": "/infra/modules/edge/main.tf",
+      "file_line_range": [
+        1,
+        13
+      ],
+      "resource": "module.edge.aws_lb.this",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.LBDeletionProtection",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-alb"
+      },
+      "caller_file_path": "\\envs\\staging\\main.tf",
+      "caller_file_line_range": [
+        98,
+        109
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/bc-aws-150",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_260",
+      "bc_check_id": "BC_AWS_NETWORKING_67",
+      "check_name": "Ensure no security groups allow ingress from 0.0.0.0:0 to port 80",
+      "check_result": {
+        "result": "FAILED",
+        "evaluated_keys": [
+          "from_port",
+          "to_port",
+          "cidr_ipv4",
+          "cidr_ipv6"
+        ]
+      },
+      "code_block": [
+        [
+          79,
+          "resource \"aws_vpc_security_group_ingress_rule\" \"alb_http_redirect\" {\n"
+        ],
+        [
+          80,
+          "  for_each          = toset(var.alb_ingress_cidrs)\n"
+        ],
+        [
+          81,
+          "  security_group_id = aws_security_group.alb.id\n"
+        ],
+        [
+          82,
+          "  description       = \"Allow HTTP ingress for 301 redirect to HTTPS\"\n"
+        ],
+        [
+          83,
+          "  ip_protocol       = \"tcp\"\n"
+        ],
+        [
+          84,
+          "  from_port         = 80\n"
+        ],
+        [
+          85,
+          "  to_port           = 80\n"
+        ],
+        [
+          86,
+          "  cidr_ipv4         = each.value\n"
+        ],
+        [
+          87,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        79,
+        87
+      ],
+      "resource": "module.network.aws_vpc_security_group_ingress_rule.alb_http_redirect[\"0.0.0.0/0\"]",
+      "evaluations": null,
+      "check_class": "checkov.terraform.checks.resource.aws.SecurityGroupUnrestrictedIngress80",
+      "fixed_definition": null,
+      "entity_tags": null,
+      "caller_file_path": "\\envs\\staging\\main.tf",
+      "caller_file_line_range": [
+        27,
+        47
+      ],
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-aws-security-groups-do-not-allow-ingress-from-00000-to-port-80",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_76",
+      "bc_check_id": null,
+      "check_name": "Ensure AWS ALB attached WAFv2 WebACL is configured with AMR for Log4j Vulnerability",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_lb": {
+            "this": {
+              "__end_line__": 13,
+              "__start_line__": 1,
+              "drop_invalid_header_fields": [
+                true
+              ],
+              "enable_deletion_protection": [
+                false
+              ],
+              "internal": [
+                false
+              ],
+              "load_balancer_type": [
+                "application"
+              ],
+              "name": [
+                "fluxora-staging-alb"
+              ],
+              "security_groups": [
+                [
+                  [
+                    "module.network.security_group_ids.alb"
+                  ]
+                ]
+              ],
+              "subnets": [
+                "aws_subnet.public[*].id"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-alb"
+                }
+              ],
+              "__address__": "module.edge.aws_lb.this"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "internal",
+          "resource_type",
+          "rule/*/statement/managed_rule_group_statement/name"
+        ]
+      },
+      "code_block": [
+        [
+          1,
+          "resource \"aws_lb\" \"this\" {\n"
+        ],
+        [
+          2,
+          "  name                       = \"${var.name_prefix}-alb\"\n"
+        ],
+        [
+          3,
+          "  internal                   = false\n"
+        ],
+        [
+          4,
+          "  load_balancer_type         = \"application\"\n"
+        ],
+        [
+          5,
+          "  subnets                    = var.public_subnet_ids\n"
+        ],
+        [
+          6,
+          "  security_groups            = [var.alb_security_group_id]\n"
+        ],
+        [
+          7,
+          "  drop_invalid_header_fields = true\n"
+        ],
+        [
+          8,
+          "  enable_deletion_protection = var.enable_deletion_protection\n"
+        ],
+        [
+          9,
+          "\n"
+        ],
+        [
+          10,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          11,
+          "    Name = \"${var.name_prefix}-alb\"\n"
+        ],
+        [
+          12,
+          "  })\n"
+        ],
+        [
+          13,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\edge\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf",
+      "repo_file_path": "/infra/modules/edge/main.tf",
+      "file_line_range": [
+        1,
+        13
+      ],
+      "resource": "module.edge.aws_lb.this",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-alb"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": {},
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": {
+        "code_block": [
+          [
+            207,
+            "resource \"aws_wafv2_web_acl_association\" \"alb\" {\n"
+          ],
+          [
+            208,
+            "  resource_arn = aws_lb.this.arn\n"
+          ],
+          [
+            209,
+            "  web_acl_arn  = aws_wafv2_web_acl.this.arn\n"
+          ],
+          [
+            210,
+            "}\n"
+          ]
+        ],
+        "file_path": "\\modules\\edge\\main.tf",
+        "file_line_range": [
+          207,
+          210
+        ],
+        "resource": "aws_wafv2_web_acl_association.alb",
+        "entity_tags": {},
+        "evaluations": null,
+        "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf",
+        "resource_address": null
+      },
+      "guideline": null,
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_62",
+      "bc_check_id": "BC_AWS_LOGGING_36",
+      "check_name": "Ensure S3 buckets should have event notifications enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"dr_backups\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-dr-backups"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-dr-backups",
+                  "Purpose": "dr_backups"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"dr_backups\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"dr_backups\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-dr-backups",
+        "Purpose": "dr_backups"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-logging-policies/bc-aws-2-62",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_62",
+      "bc_check_id": "BC_AWS_LOGGING_36",
+      "check_name": "Ensure S3 buckets should have event notifications enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"snapshots\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-snapshots"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-snapshots",
+                  "Purpose": "snapshots"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"snapshots\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"snapshots\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-snapshots",
+        "Purpose": "snapshots"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-logging-policies/bc-aws-2-62",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_50",
+      "bc_check_id": "BC_AWS_GENERAL_185",
+      "check_name": "Ensure AWS ElastiCache Redis cluster with Multi-AZ Automatic Failover feature set to enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_elasticache_replication_group": {
+            "this": {
+              "__end_line__": 44,
+              "__start_line__": 19,
+              "at_rest_encryption_enabled": [
+                true
+              ],
+              "auth_token": [
+                "var.valkey_auth_token"
+              ],
+              "automatic_failover_enabled": [
+                false
+              ],
+              "description": [
+                "Fluxora ElastiCache Valkey replication group (TLS + encryption at rest)"
+              ],
+              "engine": [
+                "valkey"
+              ],
+              "engine_version": [
+                "8.1"
+              ],
+              "kms_key_id": [
+                "var.kms_key_arn"
+              ],
+              "multi_az_enabled": [
+                false
+              ],
+              "node_type": [
+                "cache.t4g.micro"
+              ],
+              "num_cache_clusters": [
+                1
+              ],
+              "parameter_group_name": [
+                "fluxora-staging-valkey-params"
+              ],
+              "port": [
+                6379
+              ],
+              "replication_group_id": [
+                "fluxora-staging-valkey"
+              ],
+              "security_group_ids": [
+                [
+                  [
+                    "module.network.security_group_ids.cache"
+                  ]
+                ]
+              ],
+              "subnet_group_name": [
+                "fluxora-staging-valkey-subnet-group"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-valkey"
+                }
+              ],
+              "transit_encryption_enabled": [
+                true
+              ],
+              "transit_encryption_mode": [
+                "required"
+              ],
+              "__address__": "module.cache.aws_elasticache_replication_group.this"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "automatic_failover_enabled"
+        ]
+      },
+      "code_block": [
+        [
+          19,
+          "resource \"aws_elasticache_replication_group\" \"this\" {\n"
+        ],
+        [
+          20,
+          "  replication_group_id = \"${var.name_prefix}-valkey\"\n"
+        ],
+        [
+          21,
+          "  description          = \"Fluxora ElastiCache Valkey replication group (TLS + encryption at rest)\"\n"
+        ],
+        [
+          22,
+          "\n"
+        ],
+        [
+          23,
+          "  engine                     = \"valkey\"\n"
+        ],
+        [
+          24,
+          "  engine_version             = var.engine_version\n"
+        ],
+        [
+          25,
+          "  node_type                  = var.node_type\n"
+        ],
+        [
+          26,
+          "  num_cache_clusters         = var.num_cache_clusters\n"
+        ],
+        [
+          27,
+          "  automatic_failover_enabled = var.automatic_failover_enabled\n"
+        ],
+        [
+          28,
+          "  multi_az_enabled           = var.multi_az_enabled\n"
+        ],
+        [
+          29,
+          "  port                       = 6379\n"
+        ],
+        [
+          30,
+          "\n"
+        ],
+        [
+          31,
+          "  subnet_group_name    = aws_elasticache_subnet_group.this.name\n"
+        ],
+        [
+          32,
+          "  security_group_ids   = [var.cache_security_group_id]\n"
+        ],
+        [
+          33,
+          "  parameter_group_name = aws_elasticache_parameter_group.this.name\n"
+        ],
+        [
+          34,
+          "\n"
+        ],
+        [
+          35,
+          "  at_rest_encryption_enabled = true\n"
+        ],
+        [
+          36,
+          "  kms_key_id                 = var.kms_key_arn\n"
+        ],
+        [
+          37,
+          "  transit_encryption_enabled = true\n"
+        ],
+        [
+          38,
+          "  transit_encryption_mode    = \"required\"\n"
+        ],
+        [
+          39,
+          "  auth_token                 = var.auth_token\n"
+        ],
+        [
+          40,
+          "\n"
+        ],
+        [
+          41,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          42,
+          "    Name = \"${var.name_prefix}-valkey\"\n"
+        ],
+        [
+          43,
+          "  })\n"
+        ],
+        [
+          44,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\cache\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\cache\\main.tf",
+      "repo_file_path": "/infra/modules/cache/main.tf",
+      "file_line_range": [
+        19,
+        44
+      ],
+      "resource": "module.cache.aws_elasticache_replication_group.this",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-valkey"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/ensure-aws-elasticache-redis-cluster-with-multi-az-automatic-failover-feature-set-to-enabled",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\cache\\main.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_61",
+      "bc_check_id": "BC_AWS_LOGGING_35",
+      "check_name": "Ensure that an S3 bucket has a lifecycle configuration",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"dr_backups\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-dr-backups"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-dr-backups",
+                  "Purpose": "dr_backups"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"dr_backups\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "resource_type",
+          "lifecycle_rule"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"dr_backups\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-dr-backups",
+        "Purpose": "dr_backups"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-logging-policies/bc-aws-2-61",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_61",
+      "bc_check_id": "BC_AWS_LOGGING_35",
+      "check_name": "Ensure that an S3 bucket has a lifecycle configuration",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"snapshots\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-snapshots"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-snapshots",
+                  "Purpose": "snapshots"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"snapshots\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "resource_type",
+          "lifecycle_rule"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"snapshots\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-snapshots",
+        "Purpose": "snapshots"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-logging-policies/bc-aws-2-61",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_18",
+      "bc_check_id": "BC_AWS_S3_13",
+      "check_name": "Ensure the S3 bucket has access logging enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"dr_backups\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-dr-backups"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-dr-backups",
+                  "Purpose": "dr_backups"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"dr_backups\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "resource_type",
+          "logging"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"dr_backups\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-dr-backups",
+        "Purpose": "dr_backups"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/s3-policies/s3-13-enable-logging",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_18",
+      "bc_check_id": "BC_AWS_S3_13",
+      "check_name": "Ensure the S3 bucket has access logging enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"snapshots\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-snapshots"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-snapshots",
+                  "Purpose": "snapshots"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"snapshots\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "resource_type",
+          "logging"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"snapshots\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-snapshots",
+        "Purpose": "snapshots"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/s3-policies/s3-13-enable-logging",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_144",
+      "bc_check_id": "BC_AWS_GENERAL_72",
+      "check_name": "Ensure that S3 bucket has cross-region replication enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"dr_backups\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-dr-backups"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-dr-backups",
+                  "Purpose": "dr_backups"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"dr_backups\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "rule/*/status",
+          "resource_type",
+          "replication_configuration/rules/*/status"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"dr_backups\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-dr-backups",
+        "Purpose": "dr_backups"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/ensure-that-s3-bucket-has-cross-region-replication-enabled",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_144",
+      "bc_check_id": "BC_AWS_GENERAL_72",
+      "check_name": "Ensure that S3 bucket has cross-region replication enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"snapshots\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-snapshots"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-snapshots",
+                  "Purpose": "snapshots"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"snapshots\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "rule/*/status",
+          "resource_type",
+          "replication_configuration/rules/*/status"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"snapshots\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-snapshots",
+        "Purpose": "snapshots"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/ensure-that-s3-bucket-has-cross-region-replication-enabled",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_21",
+      "bc_check_id": "BC_AWS_S3_16",
+      "check_name": "Ensure all data stored in the S3 bucket have versioning enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"dr_backups\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-dr-backups"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-dr-backups",
+                  "Purpose": "dr_backups"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"dr_backups\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "versioning_configuration/status",
+          "versioning/enabled",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"dr_backups\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-dr-backups",
+        "Purpose": "dr_backups"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/s3-policies/s3-16-enable-versioning",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV_AWS_21",
+      "bc_check_id": "BC_AWS_S3_16",
+      "check_name": "Ensure all data stored in the S3 bucket have versioning enabled",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_s3_bucket": {
+            "this[\"snapshots\"]": {
+              "__end_line__": 19,
+              "__start_line__": 10,
+              "bucket": [
+                "fluxora-staging-snapshots"
+              ],
+              "force_destroy": [
+                true
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-snapshots",
+                  "Purpose": "snapshots"
+                }
+              ],
+              "__address__": "module.storage.aws_s3_bucket.this[\"snapshots\"]"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "versioning_configuration/status",
+          "versioning/enabled",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          10,
+          "resource \"aws_s3_bucket\" \"this\" {\n"
+        ],
+        [
+          11,
+          "  for_each      = local.buckets\n"
+        ],
+        [
+          12,
+          "  bucket        = each.value\n"
+        ],
+        [
+          13,
+          "  force_destroy = var.force_destroy\n"
+        ],
+        [
+          14,
+          "\n"
+        ],
+        [
+          15,
+          "  tags = merge(var.tags, {\n"
+        ],
+        [
+          16,
+          "    Name    = each.value\n"
+        ],
+        [
+          17,
+          "    Purpose = each.key\n"
+        ],
+        [
+          18,
+          "  })\n"
+        ],
+        [
+          19,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\storage\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+      "repo_file_path": "/infra/modules/storage/main.tf",
+      "file_line_range": [
+        10,
+        19
+      ],
+      "resource": "module.storage.aws_s3_bucket.this[\"snapshots\"]",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-snapshots",
+        "Purpose": "snapshots"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/s3-policies/s3-16-enable-versioning",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_5",
+      "bc_check_id": "BC_AWS_NETWORKING_51",
+      "check_name": "Ensure that Security Groups are attached to another resource",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_security_group": {
+            "alb": {
+              "__end_line__": 10,
+              "__start_line__": 5,
+              "description": [
+                "Internet-facing ALB security group"
+              ],
+              "name": [
+                "fluxora-staging-alb-sg"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-alb-sg"
+                }
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.network.aws_security_group.alb"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "networking",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          5,
+          "resource \"aws_security_group\" \"alb\" {\n"
+        ],
+        [
+          6,
+          "  name        = \"${var.name_prefix}-alb-sg\"\n"
+        ],
+        [
+          7,
+          "  description = \"Internet-facing ALB security group\"\n"
+        ],
+        [
+          8,
+          "  vpc_id      = aws_vpc.this.id\n"
+        ],
+        [
+          9,
+          "  tags        = merge(var.tags, { Name = \"${var.name_prefix}-alb-sg\" })\n"
+        ],
+        [
+          10,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        5,
+        10
+      ],
+      "resource": "module.network.aws_security_group.alb",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-alb-sg"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-that-security-groups-are-attached-to-ec2-instances-or-elastic-network-interfaces-enis",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_5",
+      "bc_check_id": "BC_AWS_NETWORKING_51",
+      "check_name": "Ensure that Security Groups are attached to another resource",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_security_group": {
+            "api": {
+              "__end_line__": 17,
+              "__start_line__": 12,
+              "description": [
+                "Fluxora API Fargate tasks"
+              ],
+              "name": [
+                "fluxora-staging-api-sg"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-api-sg"
+                }
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.network.aws_security_group.api"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "networking",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          12,
+          "resource \"aws_security_group\" \"api\" {\n"
+        ],
+        [
+          13,
+          "  name        = \"${var.name_prefix}-api-sg\"\n"
+        ],
+        [
+          14,
+          "  description = \"Fluxora API Fargate tasks\"\n"
+        ],
+        [
+          15,
+          "  vpc_id      = aws_vpc.this.id\n"
+        ],
+        [
+          16,
+          "  tags        = merge(var.tags, { Name = \"${var.name_prefix}-api-sg\" })\n"
+        ],
+        [
+          17,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        12,
+        17
+      ],
+      "resource": "module.network.aws_security_group.api",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-api-sg"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-that-security-groups-are-attached-to-ec2-instances-or-elastic-network-interfaces-enis",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_5",
+      "bc_check_id": "BC_AWS_NETWORKING_51",
+      "check_name": "Ensure that Security Groups are attached to another resource",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_security_group": {
+            "web": {
+              "__end_line__": 24,
+              "__start_line__": 19,
+              "description": [
+                "Fluxora Web Fargate tasks"
+              ],
+              "name": [
+                "fluxora-staging-web-sg"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-web-sg"
+                }
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.network.aws_security_group.web"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "networking",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          19,
+          "resource \"aws_security_group\" \"web\" {\n"
+        ],
+        [
+          20,
+          "  name        = \"${var.name_prefix}-web-sg\"\n"
+        ],
+        [
+          21,
+          "  description = \"Fluxora Web Fargate tasks\"\n"
+        ],
+        [
+          22,
+          "  vpc_id      = aws_vpc.this.id\n"
+        ],
+        [
+          23,
+          "  tags        = merge(var.tags, { Name = \"${var.name_prefix}-web-sg\" })\n"
+        ],
+        [
+          24,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        19,
+        24
+      ],
+      "resource": "module.network.aws_security_group.web",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-web-sg"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-that-security-groups-are-attached-to-ec2-instances-or-elastic-network-interfaces-enis",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_5",
+      "bc_check_id": "BC_AWS_NETWORKING_51",
+      "check_name": "Ensure that Security Groups are attached to another resource",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_security_group": {
+            "trusted_workers": {
+              "__end_line__": 31,
+              "__start_line__": 26,
+              "description": [
+                "Trusted worker pools (ingest, impact, simulation, ai)"
+              ],
+              "name": [
+                "fluxora-staging-trusted-workers-sg"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-trusted-workers-sg"
+                }
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.network.aws_security_group.trusted_workers"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "networking",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          26,
+          "resource \"aws_security_group\" \"trusted_workers\" {\n"
+        ],
+        [
+          27,
+          "  name        = \"${var.name_prefix}-trusted-workers-sg\"\n"
+        ],
+        [
+          28,
+          "  description = \"Trusted worker pools (ingest, impact, simulation, ai)\"\n"
+        ],
+        [
+          29,
+          "  vpc_id      = aws_vpc.this.id\n"
+        ],
+        [
+          30,
+          "  tags        = merge(var.tags, { Name = \"${var.name_prefix}-trusted-workers-sg\" })\n"
+        ],
+        [
+          31,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        26,
+        31
+      ],
+      "resource": "module.network.aws_security_group.trusted_workers",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-trusted-workers-sg"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-that-security-groups-are-attached-to-ec2-instances-or-elastic-network-interfaces-enis",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_5",
+      "bc_check_id": "BC_AWS_NETWORKING_51",
+      "check_name": "Ensure that Security Groups are attached to another resource",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_security_group": {
+            "broker": {
+              "__end_line__": 38,
+              "__start_line__": 33,
+              "description": [
+                "Trusted Broker for zero-credential analysis tasks"
+              ],
+              "name": [
+                "fluxora-staging-broker-sg"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-broker-sg"
+                }
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.network.aws_security_group.broker"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "networking",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          33,
+          "resource \"aws_security_group\" \"broker\" {\n"
+        ],
+        [
+          34,
+          "  name        = \"${var.name_prefix}-broker-sg\"\n"
+        ],
+        [
+          35,
+          "  description = \"Trusted Broker for zero-credential analysis tasks\"\n"
+        ],
+        [
+          36,
+          "  vpc_id      = aws_vpc.this.id\n"
+        ],
+        [
+          37,
+          "  tags        = merge(var.tags, { Name = \"${var.name_prefix}-broker-sg\" })\n"
+        ],
+        [
+          38,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        33,
+        38
+      ],
+      "resource": "module.network.aws_security_group.broker",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-broker-sg"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-that-security-groups-are-attached-to-ec2-instances-or-elastic-network-interfaces-enis",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_5",
+      "bc_check_id": "BC_AWS_NETWORKING_51",
+      "check_name": "Ensure that Security Groups are attached to another resource",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_security_group": {
+            "analysis": {
+              "__end_line__": 45,
+              "__start_line__": 40,
+              "description": [
+                "Isolated untrusted analysis tasks (restrictive allowlisted egress only)"
+              ],
+              "name": [
+                "fluxora-staging-analysis-sg"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-analysis-sg"
+                }
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.network.aws_security_group.analysis"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "networking",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          40,
+          "resource \"aws_security_group\" \"analysis\" {\n"
+        ],
+        [
+          41,
+          "  name        = \"${var.name_prefix}-analysis-sg\"\n"
+        ],
+        [
+          42,
+          "  description = \"Isolated untrusted analysis tasks (restrictive allowlisted egress only)\"\n"
+        ],
+        [
+          43,
+          "  vpc_id      = aws_vpc.this.id\n"
+        ],
+        [
+          44,
+          "  tags        = merge(var.tags, { Name = \"${var.name_prefix}-analysis-sg\" })\n"
+        ],
+        [
+          45,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        40,
+        45
+      ],
+      "resource": "module.network.aws_security_group.analysis",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-analysis-sg"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-that-security-groups-are-attached-to-ec2-instances-or-elastic-network-interfaces-enis",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_5",
+      "bc_check_id": "BC_AWS_NETWORKING_51",
+      "check_name": "Ensure that Security Groups are attached to another resource",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_security_group": {
+            "database": {
+              "__end_line__": 52,
+              "__start_line__": 47,
+              "description": [
+                "RDS PostgreSQL 18 security group"
+              ],
+              "name": [
+                "fluxora-staging-database-sg"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-database-sg"
+                }
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.network.aws_security_group.database"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "networking",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          47,
+          "resource \"aws_security_group\" \"database\" {\n"
+        ],
+        [
+          48,
+          "  name        = \"${var.name_prefix}-database-sg\"\n"
+        ],
+        [
+          49,
+          "  description = \"RDS PostgreSQL 18 security group\"\n"
+        ],
+        [
+          50,
+          "  vpc_id      = aws_vpc.this.id\n"
+        ],
+        [
+          51,
+          "  tags        = merge(var.tags, { Name = \"${var.name_prefix}-database-sg\" })\n"
+        ],
+        [
+          52,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        47,
+        52
+      ],
+      "resource": "module.network.aws_security_group.database",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-database-sg"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-that-security-groups-are-attached-to-ec2-instances-or-elastic-network-interfaces-enis",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV2_AWS_5",
+      "bc_check_id": "BC_AWS_NETWORKING_51",
+      "check_name": "Ensure that Security Groups are attached to another resource",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_security_group": {
+            "cache": {
+              "__end_line__": 59,
+              "__start_line__": 54,
+              "description": [
+                "ElastiCache Valkey security group"
+              ],
+              "name": [
+                "fluxora-staging-cache-sg"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging",
+                  "Name": "fluxora-staging-cache-sg"
+                }
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.network.aws_security_group.cache"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "networking",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          54,
+          "resource \"aws_security_group\" \"cache\" {\n"
+        ],
+        [
+          55,
+          "  name        = \"${var.name_prefix}-cache-sg\"\n"
+        ],
+        [
+          56,
+          "  description = \"ElastiCache Valkey security group\"\n"
+        ],
+        [
+          57,
+          "  vpc_id      = aws_vpc.this.id\n"
+        ],
+        [
+          58,
+          "  tags        = merge(var.tags, { Name = \"${var.name_prefix}-cache-sg\" })\n"
+        ],
+        [
+          59,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\network\\security_groups.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf",
+      "repo_file_path": "/infra/modules/network/security_groups.tf",
+      "file_line_range": [
+        54,
+        59
+      ],
+      "resource": "module.network.aws_security_group.cache",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging",
+        "Name": "fluxora-staging-cache-sg"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/ensure-that-security-groups-are-attached-to-ec2-instances-or-elastic-network-interfaces-enis",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\security_groups.tf"
+    },
+    {
+      "check_id": "CKV_AWS_378",
+      "bc_check_id": "BC_AWS_NETWORKING_103",
+      "check_name": "Ensure AWS Load Balancer doesn't use HTTP protocol",
+      "check_result": {
+        "result": "FAILED",
+        "entity": {
+          "aws_lb_target_group": {
+            "api": {
+              "__end_line__": 34,
+              "__start_line__": 15,
+              "health_check": [
+                {
+                  "enabled": [
+                    true
+                  ],
+                  "healthy_threshold": [
+                    2
+                  ],
+                  "interval": [
+                    15
+                  ],
+                  "matcher": [
+                    "200"
+                  ],
+                  "path": [
+                    "/readyz"
+                  ],
+                  "protocol": [
+                    "HTTP"
+                  ],
+                  "timeout": [
+                    5
+                  ],
+                  "unhealthy_threshold": [
+                    3
+                  ]
+                }
+              ],
+              "name": [
+                "fluxora-staging-api-tg"
+              ],
+              "port": [
+                3001
+              ],
+              "protocol": [
+                "HTTP"
+              ],
+              "tags": [
+                {
+                  "Environment": "staging"
+                }
+              ],
+              "target_type": [
+                "ip"
+              ],
+              "vpc_id": [
+                "aws_vpc.this.id"
+              ],
+              "__address__": "module.edge.aws_lb_target_group.api"
+            }
+          }
+        },
+        "evaluated_keys": [
+          "protocol",
+          "resource_type"
+        ]
+      },
+      "code_block": [
+        [
+          15,
+          "resource \"aws_lb_target_group\" \"api\" {\n"
+        ],
+        [
+          16,
+          "  name        = \"${var.name_prefix}-api-tg\"\n"
+        ],
+        [
+          17,
+          "  port        = var.api_port\n"
+        ],
+        [
+          18,
+          "  protocol    = \"HTTP\"\n"
+        ],
+        [
+          19,
+          "  target_type = \"ip\"\n"
+        ],
+        [
+          20,
+          "  vpc_id      = var.vpc_id\n"
+        ],
+        [
+          21,
+          "\n"
+        ],
+        [
+          22,
+          "  health_check {\n"
+        ],
+        [
+          23,
+          "    enabled             = true\n"
+        ],
+        [
+          24,
+          "    path                = \"/readyz\"\n"
+        ],
+        [
+          25,
+          "    protocol            = \"HTTP\"\n"
+        ],
+        [
+          26,
+          "    matcher             = \"200\"\n"
+        ],
+        [
+          27,
+          "    interval            = 15\n"
+        ],
+        [
+          28,
+          "    timeout             = 5\n"
+        ],
+        [
+          29,
+          "    healthy_threshold   = 2\n"
+        ],
+        [
+          30,
+          "    unhealthy_threshold = 3\n"
+        ],
+        [
+          31,
+          "  }\n"
+        ],
+        [
+          32,
+          "\n"
+        ],
+        [
+          33,
+          "  tags = var.tags\n"
+        ],
+        [
+          34,
+          "}\n"
+        ]
+      ],
+      "file_path": "\\modules\\edge\\main.tf",
+      "file_abs_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf",
+      "repo_file_path": "/infra/modules/edge/main.tf",
+      "file_line_range": [
+        15,
+        34
+      ],
+      "resource": "module.edge.aws_lb_target_group.api",
+      "evaluations": null,
+      "check_class": "checkov.common.graph.checks_infra.base_check",
+      "fixed_definition": null,
+      "entity_tags": {
+        "Environment": "staging"
+      },
+      "caller_file_path": null,
+      "caller_file_line_range": null,
+      "resource_address": null,
+      "severity": null,
+      "bc_category": null,
+      "benchmarks": null,
+      "description": null,
+      "short_description": null,
+      "vulnerability_details": null,
+      "connected_node": null,
+      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/bc-aws-378",
+      "details": [],
+      "check_len": null,
+      "definition_context_file_path": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf"
+    }
+  ]
+}

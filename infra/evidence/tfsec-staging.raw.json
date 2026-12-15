@@ -1,0 +1,326 @@
+{
+	"results": [
+		{
+			"rule_id": "AVD-AWS-0033",
+			"long_id": "aws-ecr-repository-customer-key",
+			"rule_description": "ECR Repository should use customer managed keys to allow more control",
+			"rule_provider": "aws",
+			"rule_service": "ecr",
+			"impact": "Using AWS managed keys does not allow for fine grained control",
+			"resolution": "Use customer managed keys",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/ecr/repository-customer-key/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecr_repository#encryption_configuration"
+			],
+			"description": "Repository is not encrypted using KMS.",
+			"severity": "LOW",
+			"warning": false,
+			"status": 0,
+			"resource": "module.ecr",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\ecr\\main.tf",
+				"start_line": 12,
+				"end_line": 12
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0033",
+			"long_id": "aws-ecr-repository-customer-key",
+			"rule_description": "ECR Repository should use customer managed keys to allow more control",
+			"rule_provider": "aws",
+			"rule_service": "ecr",
+			"impact": "Using AWS managed keys does not allow for fine grained control",
+			"resolution": "Use customer managed keys",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/ecr/repository-customer-key/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecr_repository#encryption_configuration"
+			],
+			"description": "Repository is not encrypted using KMS.",
+			"severity": "LOW",
+			"warning": false,
+			"status": 0,
+			"resource": "module.ecr",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\ecr\\main.tf",
+				"start_line": 12,
+				"end_line": 12
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0033",
+			"long_id": "aws-ecr-repository-customer-key",
+			"rule_description": "ECR Repository should use customer managed keys to allow more control",
+			"rule_provider": "aws",
+			"rule_service": "ecr",
+			"impact": "Using AWS managed keys does not allow for fine grained control",
+			"resolution": "Use customer managed keys",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/ecr/repository-customer-key/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecr_repository#encryption_configuration"
+			],
+			"description": "Repository is not encrypted using KMS.",
+			"severity": "LOW",
+			"warning": false,
+			"status": 0,
+			"resource": "module.ecr",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\ecr\\main.tf",
+				"start_line": 12,
+				"end_line": 12
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0033",
+			"long_id": "aws-ecr-repository-customer-key",
+			"rule_description": "ECR Repository should use customer managed keys to allow more control",
+			"rule_provider": "aws",
+			"rule_service": "ecr",
+			"impact": "Using AWS managed keys does not allow for fine grained control",
+			"resolution": "Use customer managed keys",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/ecr/repository-customer-key/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecr_repository#encryption_configuration"
+			],
+			"description": "Repository is not encrypted using KMS.",
+			"severity": "LOW",
+			"warning": false,
+			"status": 0,
+			"resource": "module.ecr",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\ecr\\main.tf",
+				"start_line": 12,
+				"end_line": 12
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0033",
+			"long_id": "aws-ecr-repository-customer-key",
+			"rule_description": "ECR Repository should use customer managed keys to allow more control",
+			"rule_provider": "aws",
+			"rule_service": "ecr",
+			"impact": "Using AWS managed keys does not allow for fine grained control",
+			"resolution": "Use customer managed keys",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/ecr/repository-customer-key/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecr_repository#encryption_configuration"
+			],
+			"description": "Repository is not encrypted using KMS.",
+			"severity": "LOW",
+			"warning": false,
+			"status": 0,
+			"resource": "module.ecr",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\ecr\\main.tf",
+				"start_line": 12,
+				"end_line": 12
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0053",
+			"long_id": "aws-elb-alb-not-public",
+			"rule_description": "Load balancer is exposed to the internet.",
+			"rule_provider": "aws",
+			"rule_service": "elb",
+			"impact": "The load balancer is exposed on the internet",
+			"resolution": "Switch to an internal load balancer or add a tfsec ignore",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/elb/alb-not-public/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lb"
+			],
+			"description": "Load balancer is exposed publicly.",
+			"severity": "HIGH",
+			"warning": false,
+			"status": 0,
+			"resource": "module.edge",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\edge\\main.tf",
+				"start_line": 3,
+				"end_line": 3
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0057",
+			"long_id": "aws-iam-no-policy-wildcards",
+			"rule_description": "IAM policy should avoid use of wildcards and instead apply the principle of least privilege",
+			"rule_provider": "aws",
+			"rule_service": "iam",
+			"impact": "Overly permissive policies may grant access to sensitive resources",
+			"resolution": "Specify the exact permissions required, and to which resources they should apply instead of using wildcards.",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/iam/no-policy-wildcards/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document"
+			],
+			"description": "IAM policy document uses sensitive action 'logs:CreateLogStream' on wildcarded resource 'd7cdf4e2-b0a4-4def-921b-98fc63a81b6c:*'",
+			"severity": "HIGH",
+			"warning": false,
+			"status": 0,
+			"resource": "module.network",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\network\\main.tf",
+				"start_line": 62,
+				"end_line": 62
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0057",
+			"long_id": "aws-iam-no-policy-wildcards",
+			"rule_description": "IAM policy should avoid use of wildcards and instead apply the principle of least privilege",
+			"rule_provider": "aws",
+			"rule_service": "iam",
+			"impact": "Overly permissive policies may grant access to sensitive resources",
+			"resolution": "Specify the exact permissions required, and to which resources they should apply instead of using wildcards.",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/iam/no-policy-wildcards/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document"
+			],
+			"description": "IAM policy document uses sensitive action 'logs:CreateLogStream' on wildcarded resource 'arn:aws:logs:us-east-1::log-group:/ecs/fluxora-staging-*:*'",
+			"severity": "HIGH",
+			"warning": false,
+			"status": 0,
+			"resource": "module.iam",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\iam\\main.tf",
+				"start_line": 71,
+				"end_line": 71
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0177",
+			"long_id": "aws-rds-enable-deletion-protection",
+			"rule_description": "RDS Deletion Protection Disabled",
+			"rule_provider": "aws",
+			"rule_service": "rds",
+			"impact": "",
+			"resolution": "Modify the RDS instances to enable deletion protection.",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/rds/enable-deletion-protection/"
+			],
+			"description": "Instance does not have Deletion Protection enabled",
+			"severity": "MEDIUM",
+			"warning": false,
+			"status": 0,
+			"resource": "aws_db_instance.primary.deletion_protection",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+				"start_line": 49,
+				"end_line": 49
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0133",
+			"long_id": "aws-rds-enable-performance-insights",
+			"rule_description": "Enable Performance Insights to detect potential problems",
+			"rule_provider": "aws",
+			"rule_service": "rds",
+			"impact": "Without adequate monitoring, performance related issues may go unreported and potentially lead to compromise.",
+			"resolution": "Enable performance insights",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/rds/enable-performance-insights/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/rds_cluster_instance#performance_insights_kms_key_id",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/db_instance#performance_insights_kms_key_id"
+			],
+			"description": "Instance does not have performance insights enabled.",
+			"severity": "LOW",
+			"warning": false,
+			"status": 0,
+			"resource": "module.database",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\database\\main.tf",
+				"start_line": 56,
+				"end_line": 56
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0089",
+			"long_id": "aws-s3-enable-bucket-logging",
+			"rule_description": "S3 Bucket does not have logging enabled.",
+			"rule_provider": "aws",
+			"rule_service": "s3",
+			"impact": "There is no way to determine the access to this bucket",
+			"resolution": "Add a logging block to the resource to enable access logging",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/s3/enable-bucket-logging/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket"
+			],
+			"description": "Bucket does not have logging enabled",
+			"severity": "MEDIUM",
+			"warning": false,
+			"status": 0,
+			"resource": "module.storage",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+				"start_line": 10,
+				"end_line": 19
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0089",
+			"long_id": "aws-s3-enable-bucket-logging",
+			"rule_description": "S3 Bucket does not have logging enabled.",
+			"rule_provider": "aws",
+			"rule_service": "s3",
+			"impact": "There is no way to determine the access to this bucket",
+			"resolution": "Add a logging block to the resource to enable access logging",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/s3/enable-bucket-logging/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket"
+			],
+			"description": "Bucket does not have logging enabled",
+			"severity": "MEDIUM",
+			"warning": false,
+			"status": 0,
+			"resource": "module.storage",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+				"start_line": 10,
+				"end_line": 19
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0090",
+			"long_id": "aws-s3-enable-versioning",
+			"rule_description": "S3 Data should be versioned",
+			"rule_provider": "aws",
+			"rule_service": "s3",
+			"impact": "Deleted or modified data would not be recoverable",
+			"resolution": "Enable versioning to protect against accidental/malicious removal or modification",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/s3/enable-versioning/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket#versioning"
+			],
+			"description": "Bucket does not have versioning enabled",
+			"severity": "MEDIUM",
+			"warning": false,
+			"status": 0,
+			"resource": "module.storage",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+				"start_line": 10,
+				"end_line": 19
+			}
+		},
+		{
+			"rule_id": "AVD-AWS-0090",
+			"long_id": "aws-s3-enable-versioning",
+			"rule_description": "S3 Data should be versioned",
+			"rule_provider": "aws",
+			"rule_service": "s3",
+			"impact": "Deleted or modified data would not be recoverable",
+			"resolution": "Enable versioning to protect against accidental/malicious removal or modification",
+			"links": [
+				"https://aquasecurity.github.io/tfsec/v1.28.14/checks/aws/s3/enable-versioning/",
+				"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket#versioning"
+			],
+			"description": "Bucket does not have versioning enabled",
+			"severity": "MEDIUM",
+			"warning": false,
+			"status": 0,
+			"resource": "module.storage",
+			"location": {
+				"filename": "C:\\Users\\HP\\Desktop\\Projects\\fluxora\\infra\\modules\\storage\\main.tf",
+				"start_line": 10,
+				"end_line": 19
+			}
+		}
+	]
+}

@@ -1,0 +1,7 @@
+# Placeholder values only — do NOT commit real AWS account IDs, ARNs, or secrets.
+environment         = "prod"
+aws_region          = "us-east-1"
+aws_account_id      = "000000000000"
+s3_prefix_list_id   = "pl-00000000"
+acm_certificate_arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+kms_key_arn         = "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000"

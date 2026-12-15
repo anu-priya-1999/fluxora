@@ -1,0 +1,59 @@
+﻿tfsec.exe : 
+At line:1 char:168
++ ... sec-1.28.14\tfsec.exe"; & $tfsec infra/ --force-all-dirs 2>&1 | Out-F ...
++                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+======================================================
+tfsec is joining the Trivy family
+
+tfsec will continue to remain available 
+for the time being, although our engineering 
+attention will be directed at Trivy going forward.
+
+You can read more here: 
+https://github.com/aquasecurity/tfsec/discussions/1994
+======================================================
+panic: value is unknown
+
+goroutine 1 [running]:
+github.com/zclconf/go-cty/cty.Value.AsString({{{0x2706ff8?, 0xc00000ae91?}}, {0x1ce2120?, 0x36d44a0?}})
+	/home/runner/go/pkg/mod/github.com/zclconf/go-cty@v1.10.0/cty/value_ops.go:1262 +0xf8
+github.com/aquasecurity/defsec/pkg/terraform.Reference.Key({{{0x1f466f4, 0x8}, {0x0, 0x0}, 0x1}, {0xc0015e63d0, 0xd}, 
+{0xc0015e63e8, 0x4}, {0x0, ...}, ...})
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/pkg/terraform/reference.go:164 +0x9b
+github.com/aquasecurity/defsec/pkg/terraform.Reference.RefersTo({{{0x1f466f4, 0x8}, {0x0, 0x0}, 0x1}, {0xc0015e6570, 
+0xd}, {0xc0015e6568, 0x4}, {0x0, ...}, ...}, ...)
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/pkg/terraform/reference.go:129 +0x338
+github.com/aquasecurity/defsec/pkg/terraform.(*Module).GetReferencedBlock(0xc0029e43c0, 0xc0029a68c0, 0xc002953c00)
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/pkg/terraform/module.go:122 +0x2b8
+github.com/aquasecurity/defsec/pkg/terraform.Modules.GetReferencedBlock({0xc0021e6bd0, 0x1, 0x24?}, 0xc0029a68c0, 
+0xc002953c00)
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/pkg/terraform/modules.go:49 +0x6a
+github.com/aquasecurity/defsec/internal/adapters/terraform/aws/s3.getEncryption(_, _)
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/internal/adapters/terraform/aws/s3/bucket.go:63 +0x20d
+github.com/aquasecurity/defsec/internal/adapters/terraform/aws/s3.(*adapter).adaptBuckets(0xc002d8fb38)
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/internal/adapters/terraform/aws/s3/bucket.go:21 +0x16b
+github.com/aquasecurity/defsec/internal/adapters/terraform/aws/s3.Adapt(...)
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/internal/adapters/terraform/aws/s3/adapt.go:16
+github.com/aquasecurity/defsec/internal/adapters/terraform/aws.Adapt({_, _, _})
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/internal/adapters/terraform/aws/adapt.go:69 +0x99b
+github.com/aquasecurity/defsec/internal/adapters/terraform.Adapt({0xc0021e6bd0, 0x1, 0x1})
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/internal/adapters/terraform/adapt.go:19 +0x45
+github.com/aquasecurity/defsec/pkg/scanners/terraform/executor.(*Executor).Execute(0xc00223e800, {0xc0021e6bd0, 0x1, 
+0x1})
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/pkg/scanners/terraform/executor/executor.go:96 +0xfa
+github.com/aquasecurity/defsec/pkg/scanners/terraform.(*Scanner).ScanFSWithMetrics(0xc000bb9200, {0x2706690, 
+0x36d44a0}, {0x225732bfa88, 0xc001cf8c00}, {0xc001251e63, 0x27})
+	/home/runner/go/pkg/mod/github.com/aquasecurity/defsec@v0.84.1/pkg/scanners/terraform/scanner.go:222 +0x7f1
+github.com/aquasecurity/tfsec/internal/app/tfsec/cmd.Root.func1(0xc0001f9b08, {0xc001cf8a80, 0x1, 0x2})
+	/home/runner/work/tfsec/tfsec/internal/app/tfsec/cmd/root.go:83 +0x653
+github.com/spf13/cobra.(*Command).execute(0xc0001f9b08, {0xc00008c190, 0x2, 0x3})
+	/home/runner/go/pkg/mod/github.com/spf13/cobra@v1.8.1/command.go:985 +0xaaa
+github.com/spf13/cobra.(*Command).ExecuteC(0xc0001f9b08)
+	/home/runner/go/pkg/mod/github.com/spf13/cobra@v1.8.1/command.go:1117 +0x3ff
+github.com/spf13/cobra.(*Command).Execute(0x26f63c0?)
+	/home/runner/go/pkg/mod/github.com/spf13/cobra@v1.8.1/command.go:1041 +0x13
+main.main()
+	/home/runner/work/tfsec/tfsec/cmd/tfsec/main.go:26 +0x54

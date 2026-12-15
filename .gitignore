@@ -1,4 +1,4 @@
-﻿# Dependencies
+# Dependencies
 node_modules/
 .pnpm-store/
 
@@ -32,3 +32,17 @@ Thumbs.db
 .observability/collector-output.txt
 .observability/otelcol.exe
 .observability/otelcol.tar.gz
+
+# Terraform local state, generated provider dirs, and variable files
+.terraform/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
