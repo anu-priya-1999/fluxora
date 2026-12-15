@@ -201,3 +201,52 @@ Append-only. Never updated in place — a re-analysis produces new Evidence rows
 - Every top-level table carries `organization_id`.
 - Postgres Row-Level Security policies enforce `organization_id = current_setting('app.current_org_id')` on every table, set per-connection at the start of each request — defense in depth beneath the application-layer authz check in `05-component-responsibilities.md §5.14`.
 - Child tables (e.g., `GraphNode`, `Evidence`) inherit tenancy through their parent (`analysis_run_id → snapshot_id → repository_id → organization_id`), enforced via RLS policies that join up the chain, not by duplicating `organization_id` on every table (denormalizing it onto hot-path tables like `GraphNode`/`GraphEdge`/`Evidence` is a reasonable later optimization once query plans show the join cost matters).
+
+---
+
+## 6.6 Planned SaaS Billing Domain (Phase 14 — Conceptual Only, Not Implemented)
+
+> **Status:** `Planned (Not Started)` — Scheduled for **Phase 14 (`BILL-02`, `BILL-04`)** after Global Step 96. No PostgreSQL migrations, tables, or database code are created in this phase.
+
+### Conceptual Entity-Relationship Overview
+
+```mermaid
+erDiagram
+    Organization ||--o| BillingCustomer : "billed as"
+    BillingPlan ||--o{ BillingPrice : "priced by"
+    BillingCustomer ||--o{ Subscription : holds
+    BillingPrice ||--o{ Subscription : "subscribes to"
+    Subscription ||--o{ EntitlementGrant : "grants"
+    Subscription ||--o{ PaymentMandate : "authorized via"
+    Subscription ||--o{ Invoice : "billed on"
+    Invoice ||--o{ PaymentAttempt : "collected by"
+    ProviderEvent }o--o| Subscription : "updates"
+    ProviderEvent }o--o| PaymentAttempt : "reconciles"
+```
+
+### Conceptual Entities & Boundaries
+
+- **`BillingCustomer` (Organization-scoped):**
+  - Links one Fluxora `Organization` (`organization_id`, unique per tenant) to provider-specific customer/payer references stored via a provider mapping or reference table rather than coupling `Organization` to a single provider.
+  - Stores billing contact metadata only; **never** stores raw card numbers, CVVs, or sensitive payment credentials.
+- **`BillingPlan` & `BillingPrice` (Catalog, product-configurable):**
+  - Provider-independent catalog defining configurable plan codes, entitlement limits (e.g., repo/AI/telemetry quotas), billing intervals (`monthly`, `annual`), and currency-specific `BillingPrice` entries mapped to external provider plan/price IDs.
+  - Supersedes or formalizes `Organization.plan_tier` (`§6.3`) once `BILL-02` is implemented.
+- **`Subscription` (Organization-scoped lifecycle):**
+  - Tracks `organization_id`, `billing_customer_id`, `billing_price_id`, `provider` (e.g., Razorpay / PayPal / future providers), `external_subscription_id`, `status` (e.g., `incomplete`, `trialing`, `active`, `past_due`, `grace_period`, `canceled`, `expired` — exact state transitions finalized in `BILL-01`/`BILL-02`), `current_period_start`, `current_period_end`, and cancellation metadata.
+- **`EntitlementGrant` / Derived Entitlements (Organization-scoped):**
+  - Deterministic, server-evaluated capability and quota state derived from the active `Subscription` (and `BILL-01` grace/cancellation/refund rules), consumed by API and worker authorization/quota checks without LLM involvement.
+- **`PaymentMandate` (Provider-independent mandate / recurring authorization):**
+  - Captures recurring authorization state—specifically required for **UPI AutoPay** mandates (mandate ID, status such as `created`/`authenticated`/`active`/`paused`/`revoked`, max-amount/frequency metadata) as well as recurring provider agreements—distinct from one-time static QR payments.
+- **`Invoice` & `PaymentAttempt` (Organization-scoped ledger):**
+  - `Invoice` tracks billing periods, line items, currency, amounts, and invoice/receipt status (`draft`, `open`, `paid`, `void`, `uncollectible`, `refunded`).
+  - `PaymentAttempt` records individual collection attempts (initial checkout, recurring auto-debit, retry, refund/dispute status), provider transaction references, and failure codes/reasons.
+- **`ProviderEvent` (Idempotent webhook & reconciliation inbox):**
+  - Stores verified inbound provider webhook events (`provider`, `provider_event_id` unique constraint for idempotency, `event_type`, `occurred_at`, `signature_verified`, `processing_status`, `raw_payload_hash` or sanitized payload, `organization_id` nullable until correlated).
+  - Supports duplicate-delivery deduplication, out-of-order event detection, auditability, and replay/reconciliation without mutating financial history silently.
+
+### Tenant Isolation & Data Integrity Invariants
+
+- **Strict RLS:** All tenant-owned billing tables (`BillingCustomer`, `Subscription`, `EntitlementGrant`, `PaymentMandate`, `Invoice`, `PaymentAttempt`) must enforce `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` scoped to `organization_id`, matching `§6.5`.
+- **Fluxora-only boundary:** Billing tables belong exclusively to Fluxora's database; no shared billing database or cross-product tables with Nimphy.
+- **Auditability:** All subscription, mandate, refund, and manual reconciliation mutations must emit immutable entries to `public.audit_log`.

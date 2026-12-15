@@ -42,3 +42,36 @@
 ## Explicit scope boundary statement
 
 > Fluxora's MVP promise is: **correct first- and second-order static analysis of a single TypeScript/JavaScript repository, with fully-evidenced blast-radius output and AI narration.** It does not promise runtime accuracy, multi-language support, or large-scale simulation in v1 — and says so in the product itself rather than silently under-delivering.
+
+---
+
+## Future Commercialization — SaaS Billing & Monetization (Phase 14, Post-Step-96)
+
+Fluxora is intended to become a monetized multi-tenant SaaS product in **Phase 14 (`BILL-01` – `BILL-06`)**, scheduled **after** completion of Global Step 96 (`17-implementation-roadmap.md`).
+
+### Paying Customers & Subscription Model
+- **Target paying customers:** Software engineering organizations and teams subscribing to Fluxora's hosted SaaS platform (tenant-scoped via `Organization`).
+- **Subscription model:** Recurring monthly and annual organization subscriptions with configurable plans, prices, and feature/usage entitlements (replacing or formalizing the placeholder `plan_tier` attribute on `Organization`).
+- **Regional payment direction (investigation-stage):**
+  - **Indian customers:** UPI AutoPay for recurring subscriptions, with **Razorpay** as the initial provider candidate for investigation (static UPI QR payments are not equivalent to UPI AutoPay).
+  - **International customers:** **PayPal** recurring subscriptions as the initial provider candidate, subject to a mandatory pre-implementation merchant and API eligibility gate for an Indian merchant account.
+
+### Explicit Billing Boundaries (Non-Goals)
+- **Fluxora SaaS subscriptions only:** Billing exists solely to charge organizations subscribing to Fluxora itself.
+- **Not a payment processor for customers:** Fluxora does **not** process payments on behalf of its customers, nor does it provide marketplace payments, escrow, split settlements, or payouts.
+- **Fluxora-only isolation:** Billing is scoped strictly to Fluxora; do not introduce Nimphy billing or any shared billing database/service between Fluxora and Nimphy.
+- **No raw payment instrument storage:** Fluxora never stores raw card details or sensitive payment credentials; payment collection is delegated to external payment providers with server-side webhook/API verification.
+
+### Confirmed Product Requirements vs. Unresolved Commercial Decisions
+
+| Category | Status | Details |
+|---|---|---|
+| Tenant-scoped ownership | **Confirmed** | Subscriptions, entitlements, invoices, and payment records belong to an `Organization` under PostgreSQL `FORCE ROW LEVEL SECURITY` and `ADMIN_ROLES` (`owner`/`admin`) authorization. |
+| Server-verified access grants | **Confirmed** | Browser redirects or client-side success messages never grant paid access; entitlements transition only on authenticated, signature-verified provider events or server-side verification. |
+| Provider-independent billing domain | **Confirmed** | Core subscription and entitlement logic is decoupled from Razorpay, PayPal, or any single provider; pricing, plan IDs, and currencies are configurable. |
+| Auditability & observability | **Confirmed** | All billing mutations write to `audit_log` and emit low-cardinality OpenTelemetry signals. |
+| Subscription tiers & entitlement quotas | **Unresolved (`BILL-01`)** | Exact tier names, included repositories/seats/AI/simulation quotas, and plan differentiation require owner decision. |
+| Pricing & currency matrix | **Unresolved (`BILL-01`)** | Actual INR/international prices, annual discounts, and currency-specific pricing are not yet defined (do not invent prices). |
+| Trial / free-tier policy | **Unresolved (`BILL-01`)** | Whether Fluxora offers a free tier, time-limited trial, or card/mandate-upfront trial requires owner decision. |
+| Renewal failure, grace, cancellation & refund rules | **Unresolved (`BILL-01`)** | Grace-period duration, retry/dunning cadence, immediate vs. end-of-period cancellation, proration, and refund/dispute entitlement revocation rules require owner decision. |
+| PayPal Indian merchant & tax/regulatory eligibility | **Unresolved (`BILL-03` gate)** | PayPal recurring API availability for Indian merchants, supported currencies, settlement timelines, and GST/cross-border invoicing requirements require provider/legal/accounting confirmation. |

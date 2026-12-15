@@ -111,3 +111,25 @@ merge to main
 - **Network & Sandbox Egress:** Dedicated `public`, `app`, `analysis`, and `db` subnet tiers with isolated route tables (no NAT and no IGW on `analysis` or `db`), restrictive Security Groups (default allow-all egress removed; `analysis` egress restricted to Broker TCP `8443`, `ecr.api`/`ecr.dkr`/`logs` Interface Endpoints TCP `443`, and regional S3 prefix list TCP `443`; cross-module SG attachments verified for `alb`, `database`, `cache`, while `api`/`web`/`trusted_workers`/`broker`/`analysis` attach to ECS Fargate in Steps 81–82), S3 Gateway Endpoint with regional Starport bucket policy, and fail-closed Route 53 Resolver DNS Firewall (`AmazonProvidedDNS` filtering).
 - **IAM & Zero-`taskRoleArn` Isolation:** Separate confused-deputy-protected execution and task roles (`api`, `trusted_workers`, `broker`) with `analysis` omitting `taskRoleArn` (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` unset) and using a dedicated `analysis_execution` role with zero Secrets Manager or KMS access; CloudWatch Logs policies (`trusted_execution`, `analysis_execution`, `flow_logs_permissions`, `logs_endpoint`) are narrowed to explicit Fluxora service/VPC log groups and `:log-stream:*` (`logs:DescribeLogStreams` scoped to `aws_cloudwatch_log_group.flow_logs.arn`, and `logs:DescribeLogGroups` isolated to `Resource: "*"` per the AWS CloudWatch Logs Service Authorization Reference). Broker `ecs:RunTask`, `ecs:StopTask` (task ARN + `ecs:cluster`), `ecs:DescribeTasks` (`arn:aws:ecs:<region>:<account>:task/<cluster>/*` + `ecs:cluster`), and `iam:PassRole` (scoped to `analysis_execution` only) prepare for Step 82 `BrokerAuthProtocol`. Only `ecr:GetAuthorizationToken` (per the AWS ECR Service Authorization Reference) and `logs:DescribeLogGroups` (per the AWS CloudWatch Logs Service Authorization Reference) retain `Resource: "*"`.
 - **Data & Edge Environment Controls:** RDS PostgreSQL 18 (`18.7`, `rds.force_ssl = 1`, KMS CMK + Multi-AZ + deletion-protected read replica in prod; Enhanced Monitoring deferred to Step 86), ElastiCache Valkey (`8.1` on `valkey8`; `8.2` is a compatible `valkey8` minor upgrade; `9.1`/`valkey9` deferred pending app compatibility; TLS required + KMS + Multi-AZ failover in prod), private S3 buckets (CMK `aws:kms` in prod; versioning/CRR/lifecycle deferred to Step 87; access logs/notifications to Steps 86–87), and ALB (HTTP `301` -> HTTPS TLS 1.3; access logs deferred to Step 86) + Regional WAFv2 (`AWSManagedRulesKnownBadInputsRuleSet` + KMS-wired `waf_logs`).
+
+---
+
+## 13.11 Planned SaaS Billing Deployment & Operations Considerations (Phase 14 — Post-Step-96)
+
+> **Status:** `Planned (Not Started)` — Scheduled after completion of all **96 Global Steps** (`17-implementation-roadmap.md`).
+>
+> **AWS Provisioning Guardrail Preserved:** Production AWS provisioning remains strictly blocked until all original Global Steps `1–96` are complete (`$0.00` AWS spend before Step 96). After Global Step 96, Phase 14 (`BILL-01`–`BILL-06`) may use local development and provider sandbox environments without requiring immediate live AWS deployment. Live customer charges remain gated on Phase 12 Production Launch Gates, merchant approval, security verification, and commercial launch approval.
+
+- **Provider Secret Management:**
+  - Provider API keys, merchant credentials, and webhook signing secrets (Razorpay, PayPal, or future providers) must be stored in the deployment secrets manager and accessed via `SecretsClient` (`§13.6`, `11-security-architecture.md §11.3`), never committed to source control, baked into container images, or logged.
+  - Sandbox credentials (local/preview/staging) and live merchant credentials (production) must be strictly isolated per environment, with separate key rotation and revocation procedures.
+- **Webhook Ingress & Security:**
+  - Inbound webhook traffic (`POST /api/v1/billing/webhooks/:provider`) terminates TLS 1.3 at the edge/ALB behind WAFv2 and routes to the API service.
+  - Signature verification runs against the exact raw request body before JSON parsing/mutation, failing closed on missing or invalid signatures, with `ProviderEvent` deduplication and replay protection.
+- **Environment Separation & Sandbox Testing:**
+  - **Local / Preview:** Uses provider sandbox/test credentials or deterministic local mocks; zero live payment requests.
+  - **Staging:** Uses provider sandbox accounts only to validate UPI AutoPay mandate flows, PayPal sandbox (if eligible), webhook retries, and reconciliation jobs.
+  - **Production:** Live credentials enabled only after `BILL-06` commercial launch readiness sign-off.
+- **Billing Observability & Reconciliation Operations:**
+  - Emit low-cardinality OpenTelemetry metrics and structured logs (never logging payment secrets, raw card data, or `organizationId` in metric labels) for webhook signature failures, webhook processing errors, recurring collection failures, and reconciliation drift.
+  - Run periodic reconciliation jobs via the existing worker fleet (`apps/workers`) to detect and recover from missed or delayed provider events.

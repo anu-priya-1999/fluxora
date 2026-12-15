@@ -495,3 +495,126 @@ Fluxora **must not** be declared production-ready merely because unit tests pass
 5. [ ] **Broker/Task Authentication Integration:** Validate the Remediation A mutual-auth bootstrap protocol on live ECS `RunTask`, `ecs:DescribeTasks` / CloudTrail redaction, ENI-IP binding, short TTL, atomic replay prevention, and post-exit revocation.
 6. [ ] **VPC Endpoints, DNS Firewall & Network Validation:** Validate `analysis` Security Group egress allowlisting (Broker `8443` + scoped VPC endpoints `443` only), no-NAT/no-IGW routing, and **Route 53 Resolver DNS Firewall** (`AmazonProvidedDNS` filtering returning `NXDOMAIN` for unauthorized domains).
 7. [ ] **Production Deployment, Monitoring & Disaster Recovery Validation:** Execute live `/readyz` rolling HTTP/WS drain behind ALB, OTel Collector -> Grafana Cloud + PagerDuty live test page, RDS PITR + S3 CRR/Object Lock concurrent-write DR drill (`RTO <= 1h`, `RPO <= 5m`), Staging load/soak/chaos validation, and final Launch Readiness Review sign-off.
+
+---
+
+## Phase 14 — SaaS Billing & Monetization
+
+> **Status:** `Planned (Not Started)` — Scheduled **after completion of Global Step 96 / Phase 13 completion gate**.
+>
+> **Identifier Convention:** `BILL-01` through `BILL-06` are **independently tracked workstream identifiers, NOT Global Step numbers**. Existing Global Steps `1–96` (Phases `1–13`) are preserved unchanged without renumbering or insertion.
+>
+> **Sequencing & Safety Guardrails:**
+> - **Pre-Step-96 Isolation:** Phase 14 does **not** disrupt Global Steps `81–96` or weaken the rule that production AWS provisioning is blocked until all original Global Steps `1–96` are complete.
+> - **Post-Step-96 Local/Sandbox Execution:** After Global Step 96 completes, Phase 14 may support local development and provider sandbox testing without requiring immediate live AWS deployment.
+> - **Live Charge Gate:** Actual live customer charges must remain gated on production readiness (Phase 12 Launch Gates), merchant approval, security verification, and commercial launch approval.
+> - **Product Scope Boundary:** Covers **Fluxora SaaS subscriptions only** (organizations subscribing to Fluxora). Does **not** include Nimphy billing, shared billing databases/services, or processing payments on behalf of Fluxora customers (marketplace/escrow/split settlements/payouts).
+
+### Payment Strategy Direction (Owner-Approved for Investigation — Not Confirmed Availability)
+
+The following payment-provider direction is documented for technical and commercial investigation; it does **not** represent confirmed provider availability, merchant approval, or completed provider selection:
+
+- **Indian Customers (Recurring Subscriptions):**
+  - **Method:** **UPI AutoPay** for recurring monthly/annual subscriptions. (A static UPI QR payment is **not** equivalent to UPI AutoPay and must not be treated as a recurring mandate.)
+  - **Initial Provider Candidate:** **Razorpay** (for investigation).
+  - **Lifecycle Scope:** Mandate creation, customer authorization, mandate status tracking, recurring debit/collection events, failed collection handling, customer/merchant cancellation, and mandate revocation.
+- **International Customers (Recurring Subscriptions):**
+  - **Method & Initial Provider Candidate:** **PayPal** recurring subscriptions (for investigation).
+  - **Pre-Implementation Eligibility Gate:** Explicitly investigate whether an Indian merchant account can access the required PayPal recurring subscription APIs and whether Fluxora's business category, supported currencies, settlement rules, and cross-border compliance requirements are supported. PayPal merchant and API eligibility must be treated as a **pre-implementation decision gate**—never assume approval or availability.
+- **Provider-Independent & Extensible Architecture:**
+  - The billing domain (`BILL-02`) must remain independent of any specific payment provider so additional providers or payment methods can be added behind `BILL-03` without rewriting core subscription or entitlement logic.
+  - **Unverified External Facts:** Provider fees, transaction limits, supported currencies, settlement timelines, regulatory/tax conclusions, and merchant eligibility are **not** invented here and require current provider documentation, legal/accounting review, and direct merchant confirmation.
+
+### Workstream Summary (`BILL-01` – `BILL-06`)
+
+| ID | Work Item | Status | Dependencies | Scope |
+|---|---|---|---|---|
+| `BILL-01` | Pricing & Commercial Model | Planned (Not Started) | Global Step 96 gate | Customer segments, subscription tiers, monthly/annual billing, pricing structure, trials/free-tier policy, and commercial decisions. |
+| `BILL-02` | Billing Domain & Entitlements | Planned (Not Started) | `BILL-01` | Billing customers, plans, prices, subscriptions, entitlement enforcement, subscription lifecycle, tenant isolation, and authorization. |
+| `BILL-03` | Payment Provider Architecture | Planned (Not Started) | `BILL-01`, `BILL-02` | Provider-independent integration boundary, merchant onboarding/eligibility gates, supported payment methods, currencies, and failure handling. |
+| `BILL-04` | Checkout, Recurring Payments & Webhooks | Planned (Not Started) | `BILL-02`, `BILL-03` | Subscription checkout, recurring collection, mandate lifecycle, signed webhooks, idempotency, retries, event ordering, and reconciliation. |
+| `BILL-05` | Billing Experience & Operations | Planned (Not Started) | `BILL-02`, `BILL-04` | Customer billing management, subscription changes, cancellation, invoices/receipts, refunds, payment history, and administrative workflows. |
+| `BILL-06` | Billing Verification & Commercial Readiness | Planned (Not Started) | `BILL-01`–`BILL-05`, Production Launch Gates | Sandbox testing, security review, failure scenarios, reconciliation, operational monitoring, merchant approvals, and paid-launch readiness. |
+
+---
+
+### Detailed Work Items
+
+#### `BILL-01` — Pricing & Commercial Model `[ ] Planned (Not Started)`
+- **Objective:** Lock Fluxora's commercial packaging, tier entitlements, billing intervals, and unresolved owner policy decisions before domain and provider implementation.
+- **Scope:**
+  - Define target paying customer segments (e.g., individual/team/organization tiers) and map configurable feature/usage entitlements (e.g., connected repositories, analysis frequency, AI explanation quotas, telemetry sources) without hardcoding invented prices.
+  - Define monthly and annual billing cadence rules, currency strategy (INR for domestic / international currency options pending PayPal/merchant eligibility), trial/free-tier policy, and upgrade/downgrade/proration/grace-period/cancellation/refund policies.
+  - Identify legal, tax (e.g., GST/export invoicing), and accounting questions requiring professional/owner sign-off.
+- **Dependencies:** Global Step 96 / Phase 13 completion gate.
+- **Implementation Boundaries:** Documentation and configuration-schema decisions only; no hardcoded prices or billing code; commercial policies requiring owner judgment are explicitly flagged as unresolved decisions.
+- **Measurable Acceptance Criteria:**
+  1. Written commercial specification approved by the owner covering tier definitions, configurable entitlement keys, and billing intervals.
+  2. Every policy decision affecting entitlements (trials, failed renewals, grace periods, cancellations, refunds, disputes, plan changes) is explicitly resolved and recorded in `18-decision-log.md`.
+  3. Zero invented provider fees, transaction limits, currency rules, or tax conclusions remain unflagged.
+
+#### `BILL-02` — Billing Domain & Entitlements `[ ] Planned (Not Started)`
+- **Objective:** Design and implement Fluxora's provider-independent, organization-scoped billing domain and deterministic entitlement enforcement.
+- **Scope:**
+  - Conceptual and relational model for `BillingCustomer`, `BillingPlan`, `BillingPrice`, `Subscription`, `EntitlementSnapshot` (or plan-derived entitlements), and subscription lifecycle states (`trialing`, `active`, `past_due`, `grace_period`, `canceled`, `expired`, etc. per `BILL-01`).
+  - Organization/tenant isolation (`organization_id` ownership, PostgreSQL `FORCE ROW LEVEL SECURITY`, `ADMIN_ROLES` authorization for billing mutations).
+  - Deterministic server-side entitlement checks integrated with API/worker boundaries (`packages/db`, `apps/api`, `apps/workers`) without LLM involvement.
+- **Dependencies:** `BILL-01`.
+- **Implementation Boundaries:** Must remain completely independent of Razorpay, PayPal, or any specific provider SDK; must not store raw card numbers or sensitive payment credentials; must preserve Fluxora-only tenant boundaries (no Nimphy sharing).
+- **Measurable Acceptance Criteria:**
+  1. Billing domain tables enforce `FORCE ROW LEVEL SECURITY` and cross-tenant isolation tests return empty/denied for unauthorized organizations.
+  2. Entitlement enforcement deterministically gates configured features/quotas and transitions cleanly across all `BILL-01` lifecycle states.
+  3. Non-admin organization roles (`member`, `viewer`) are rejected (`403`) on billing mutation endpoints.
+
+#### `BILL-03` — Payment Provider Architecture `[ ] Planned (Not Started)`
+- **Objective:** Establish the provider-independent integration boundary, complete merchant eligibility gates, and isolate provider credentials and failure handling.
+- **Scope:**
+  - Define a clean `PaymentProvider` adapter interface (checkout/subscription initiation, mandate/subscription status sync, cancellation/revocation, refund initiation, webhook signature verification, event normalization).
+  - Execute pre-implementation merchant eligibility investigations: Razorpay UPI AutoPay onboarding/mandate capabilities for India, and PayPal Indian merchant eligibility for recurring subscription APIs, supported currencies, business category, and cross-border settlement.
+  - Wire provider API keys and webhook secrets exclusively through Fluxora's `SecretsClient` / secrets-manager abstraction (`11-security-architecture.md §11.3`, `13-deployment-architecture.md §13.6`), with strict environment separation (local/sandbox vs. production).
+- **Dependencies:** `BILL-01`, `BILL-02`.
+- **Implementation Boundaries:** No provider-specific types leak into `BILL-02` domain entities or API responses; PayPal implementation is blocked until the Indian merchant eligibility gate is explicitly resolved; zero live credentials or live payment requests during development/sandbox phases.
+- **Measurable Acceptance Criteria:**
+  1. Documented merchant eligibility sign-off for Razorpay (UPI AutoPay) and PayPal (or documented fallback/alternative if PayPal Indian merchant eligibility is unsupported).
+  2. Provider adapter contract supports adding a new provider without modifying core `Subscription` or entitlement logic.
+  3. All provider secrets are resolved via `SecretsClient` with zero secrets in source control, container images, or logs.
+
+#### `BILL-04` — Checkout, Recurring Payments & Webhooks `[ ] Planned (Not Started)`
+- **Objective:** Implement secure server-verified subscription checkout, recurring collection/mandate lifecycle handling, and resilient, idempotent webhook processing and reconciliation.
+- **Scope:**
+  - Server-side checkout session / mandate creation and customer authorization initiation.
+  - **Server-side truth invariant:** Browser redirects or frontend success messages **never** grant paid access; access is granted only after authenticated, signature-verified provider webhooks or server-side provider API verification.
+  - UPI AutoPay mandate lifecycle (creation, authorization, active, paused/revoked, recurring debit success/failure, cancellation).
+  - Signed webhook ingestion (`POST /api/v1/billing/webhooks/:provider`): cryptographic signature verification, raw payload preservation for verification, idempotent deduplication (`provider_event_id` uniqueness), out-of-order event handling, retry/backoff, replay safety, durable `audit_log` / `ProviderEvent` recording, and scheduled/on-demand reconciliation jobs for missed or delayed events.
+- **Dependencies:** `BILL-02`, `BILL-03`.
+- **Implementation Boundaries:** Webhook handlers must fail closed on invalid/missing signatures; duplicate or replayed webhooks must be safe no-ops; raw card/sensitive payment instruments are never stored by Fluxora.
+- **Measurable Acceptance Criteria:**
+  1. Browser redirect / client-tampered success payload without verified server/webhook confirmation grants zero paid entitlements.
+  2. Automated tests verify signature rejection (`401`/`400`), duplicate webhook idempotency, out-of-order event handling, and reconciliation recovery from missed webhooks.
+  3. Sandbox tests pass for UPI AutoPay mandate creation, authorization, recurring collection, failed collection, and mandate revocation (plus PayPal sandbox lifecycle if approved in `BILL-03`).
+
+#### `BILL-05` — Billing Experience & Operations `[ ] Planned (Not Started)`
+- **Objective:** Deliver customer self-service billing management and internal operational/administrative billing workflows.
+- **Scope:**
+  - Customer UI (`/settings/billing` per `10-frontend-architecture.md`) for viewing current plan/entitlements, initiating checkout/mandate authorization, switching plans, canceling subscriptions/mandates, viewing payment history, and accessing invoices/receipts.
+  - Backend workflows for subscription upgrades/downgrades, cancellation, refunds, dispute/chargeback state handling, and auditable admin/support interventions.
+  - Full `audit_log` coverage for all customer and operator billing mutations, plus OTel metrics/alerts for billing failures, webhook errors, and reconciliation drift.
+- **Dependencies:** `BILL-02`, `BILL-04`.
+- **Implementation Boundaries:** Billing UI/operations restricted to authorized `ADMIN_ROLES` (`owner`/`admin`) within the tenant; all state changes emit structured audit records and low-cardinality OTel telemetry (never logging PII/payment secrets or `organizationId` in metric labels).
+- **Measurable Acceptance Criteria:**
+  1. Organization `owner`/`admin` can view plan status, payment history, and invoices/receipts, and initiate plan changes or cancellation end-to-end in sandbox.
+  2. Every billing mutation (`checkout`, `plan_change`, `cancel`, `refund`, `dispute`, `manual_reconcile`) writes an immutable `audit_log` entry.
+  3. Billing OTel metrics and alert thresholds are integrated into `docs/operations/on-call-alerting.md`.
+
+#### `BILL-06` — Billing Verification & Commercial Readiness `[ ] Planned (Not Started)`
+- **Objective:** Validate end-to-end billing security, reliability, reconciliation, observability, and merchant/compliance readiness before enabling live customer charges.
+- **Scope:**
+  - End-to-end sandbox verification across happy paths and failure scenarios (webhook spoofing, duplicate/out-of-order delivery, failed recurring debits, mandate revocation, grace-period expiry, refund/dispute entitlement revocation, cross-tenant isolation).
+  - Security review of webhook endpoints, secret rotation, RBAC, RLS, and audit trails.
+  - Production reconciliation dry-runs, operational runbooks, live merchant account approvals, and formal commercial launch sign-off.
+- **Dependencies:** `BILL-01` through `BILL-05`, plus completion of all Global Steps `1–96` and Phase 12 Production Launch Gates.
+- **Implementation Boundaries:** Live customer charges remain strictly disabled until all verification checks, merchant approvals, and launch sign-offs pass.
+- **Measurable Acceptance Criteria:**
+  1. 100% of billing security, idempotency, RLS, and failure-injection tests pass in sandbox/staging.
+  2. Reconciliation job demonstrates zero unrecovered drift across simulated missed-webhook scenarios.
+  3. Written merchant approval, legal/tax readiness confirmation, and owner commercial launch sign-off are recorded prior to enabling live billing.

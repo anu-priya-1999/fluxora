@@ -274,3 +274,40 @@ Standard OpenTelemetry exporters can target this non-default route directly by s
 - **Versioning:** URL-prefixed (`/api/v1/...`); breaking changes get a new prefix, not header-based versioning, for simplicity and debuggability.
 - **Error shape:** consistent `{ "error": { "code": "...", "message": "...", "details": {...} } }` across all endpoints.
 - **Rate limiting:** per-organization, enforced via Redis token bucket, surfaced via `429` + `Retry-After`.
+
+---
+
+## 7.4 Planned SaaS Billing API Boundaries (Phase 14 — Conceptual Only, Not Implemented)
+
+> **Status:** `Planned (Not Started)` — Scheduled for **Phase 14 (`BILL-03`, `BILL-04`, `BILL-05`)** after Global Step 96. No billing endpoints are implemented yet.
+
+### Planned Endpoint Surface
+
+#### Customer & Organization Billing (`/api/v1/billing/*`, JWT + `ADMIN_ROLES`)
+All customer-facing billing endpoints derive `organization_id` exclusively from the authenticated session token (never from request body/query) and enforce `ADMIN_ROLES` (`owner`/`admin`) for mutations (`member`/`viewer` rejected with `403`):
+
+```
+GET  /api/v1/billing/plans                    // Public or authenticated configurable plan/price catalog
+GET  /api/v1/billing/subscription             // Current org subscription, mandate status, and active entitlements
+POST /api/v1/billing/checkout                 // Initiate server-side checkout / UPI AutoPay mandate or PayPal subscription (Idempotency-Key required)
+POST /api/v1/billing/subscription/change-plan // Upgrade/downgrade plan per BILL-01 policy (Idempotency-Key required)
+POST /api/v1/billing/subscription/cancel      // Cancel subscription / revoke recurring mandate (Idempotency-Key required)
+GET  /api/v1/billing/invoices                 // Cursor-paginated org invoices / receipts
+GET  /api/v1/billing/payments                 // Cursor-paginated org payment attempts / history
+```
+
+#### Provider Webhook Ingestion (`/api/v1/billing/webhooks/:provider`)
+```
+POST /api/v1/billing/webhooks/:provider       // Signed inbound provider webhook (e.g., razorpay, paypal)
+```
+
+- **Authentication & Signature Verification:** Webhook routes do not use user Bearer JWTs; instead, they must verify the provider's cryptographic signature header against the exact raw request body bytes using secrets loaded via `SecretsClient` (`11-security-architecture.md §11.3`). Requests with missing or invalid signatures fail closed (`401`/`400`) before any state change.
+- **Idempotency, Ordering & Replay:** Events are deduplicated on `(provider, provider_event_id)` in `ProviderEvent`. Duplicate deliveries return `200 OK` as safe no-ops. Out-of-order events are reconciled against authoritative server/provider state rather than blindly overwriting newer transitions.
+- **Async Processing & Reconciliation:** Heavy side effects (invoice generation, entitlement sync, notification) may be enqueued on Fluxora's existing transactional outbox/job queue, backed by a scheduled reconciliation worker to recover from missed or delayed webhooks.
+
+### Billing API Invariants
+
+1. **No Client-Trusted Access Grants:** A browser redirect, query parameter, or frontend checkout-success callback **never** activates a subscription or grants paid entitlements. Only verified provider webhooks or server-side provider API verification may transition subscription state.
+2. **Provider Abstraction Boundary:** API request/response contracts expose Fluxora's provider-independent domain types (`Subscription`, `Invoice`, `PaymentAttempt`, `Entitlement`), isolating Razorpay, PayPal, or future provider adapters behind `BILL-03`.
+3. **No Raw Payment Credentials:** Fluxora's API never accepts, logs, or stores raw card numbers, CVVs, or bank credentials.
+4. **Standard Conventions Apply:** All endpoints follow `§7.3` error shapes, cursor pagination, `Idempotency-Key` enforcement on mutating POSTs, Redis per-org rate limiting, and `audit_log` recording.
