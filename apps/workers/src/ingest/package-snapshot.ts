@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { Transform } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { createGzip } from "node:zlib";
 
 import * as tar from "tar";
@@ -56,18 +57,18 @@ export async function packageSnapshotArchive(
       entries,
     );
 
+    const packStream = Readable.fromWeb(
+      pack as unknown as NodeWebReadableStream,
+    );
     const gzip = createGzip({ level: 6 });
     const normalizer = new GzipHeaderNormalizer();
     const output = createWriteStream(archivePath);
 
-    const downstream =
-      signal === undefined
-        ? pipeline(gzip, normalizer, limiter, output)
-        : pipeline(gzip, normalizer, limiter, output, { signal });
-
-    pack.pipe(gzip, { proxyErrors: true });
-
-    await Promise.all([pack.promise(), downstream]);
+    if (signal === undefined) {
+      await pipeline(packStream, gzip, normalizer, limiter, output);
+    } else {
+      await pipeline(packStream, gzip, normalizer, limiter, output, { signal });
+    }
     packed = true;
   } catch (error) {
     await rm(archivePath, { force: true }).catch(() => undefined);

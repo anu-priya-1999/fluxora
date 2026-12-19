@@ -1668,6 +1668,14 @@ fluxora/
 
 
 
+│   ├── evidence/
+
+
+
+
+
+
+
 │   ├── infrastructure/
 
 
@@ -2988,7 +2996,7 @@ Machine constraints:
 
 
 
-Windows
+Host OS: Windows 10 Home (64-bit)
 
 
 
@@ -2996,7 +3004,31 @@ Windows
 
 
 
-4 GB RAM
+Host RAM: 12 GB
+
+
+
+
+
+
+
+Linux environment: Ubuntu 24.04.1 LTS through WSL2
+
+
+
+
+
+
+
+Container runtime: Docker Engine installed inside Ubuntu WSL2
+
+
+
+
+
+
+
+Docker Desktop: Not installed and not required
 
 
 
@@ -3060,6 +3092,30 @@ PostgreSQL 18.6
 
 
 
+Docker Engine: 29.10.2
+
+
+
+
+
+
+
+Docker Buildx: 0.39.1
+
+
+
+
+
+
+
+Trivy: 0.77.0
+
+
+
+
+
+
+
 \\\`\\\`\\\`
 
 
@@ -3116,7 +3172,7 @@ Database: fluxora_dev
 
 
 
-PostgreSQL is currently the required persistent local infrastructure service.
+PostgreSQL is currently the required persistent local infrastructure service. Docker Engine and Trivy are available locally inside Ubuntu 24.04.1 LTS (WSL2) without Docker Desktop; the Docker daemon is managed inside WSL2 (and may be started with \`sudo systemctl start docker\` when stopped, rather than running continuously), and Docker CLI commands and Trivy scans are executed from Ubuntu WSL.
 
 
 
@@ -3157,14 +3213,6 @@ MinIO / S3-compatible server
 
 
 MailHog
-
-
-
-
-
-
-
-Docker Desktop
 
 
 
@@ -14219,8 +14267,6 @@ Global Step 76 implements **Phase 11, Step 5** (`docs/architecture/17-implementa
 - **Shared Contract (`packages/shared-types/src/cost.ts`):** Defines `COST_DASHBOARD_PATH` (`/api/v1/costs`) and `OrganizationCostSummaryResponse` with explicit `cost_status` (`measured` | `estimated` | `partial` | `unavailable` | `empty`), model/task breakdowns, daily buckets, and operational disclaimer.
 - **Read-Only Tenant Aggregation (`packages/db/src/repositories/cost.ts`):** `getOrganizationCostSummary` executes inside `withTenantReadOnly` (`BEGIN READ ONLY` + PostgreSQL `FORCE ROW LEVEL SECURITY`), aggregating:
   - `ai_analyses` deduplicated by `(subject_type, subject_id)` (never double-counting retries/fallbacks), preserving `DefaultModelPricingRegistry` pricing and flagging `costUnavailable` / unpriced rows as `null` rather than `$0`.
-  - `analysis_runs` wall-clock durations (`completed_at - started_at`) and `repository_snapshots.size_bytes` for compute and storage visibility.
-  - Configurable optional infrastructure rates (`FLUXORA_COST_COMPUTE_USD_PER_SECOND` / `FLUXORA_COST_COMPUTE_USD_PER_HOUR`, `FLUXORA_COST_STORAGE_USD_PER_GIB_MONTH`) that default to `null` (`unavailable`) so rates are never invented.
 - **Worker Cost Metadata (`apps/workers/src/ai/orchestrator.ts`, `simulation-orchestrator.ts`, `chat/orchestrator.ts`):** Explicitly persists `inputTokens`, `outputTokens`, and `costUnavailable: true` in `ai_analyses.metadata` when provider/gateway cost is `null`.
 - **Protected API & Web Dashboard (`apps/api/src/http/costs.ts`, `apps/web/src/app/dashboard/costs/page.tsx`, `apps/web/src/components/costs/`):** `GET /api/v1/costs` enforces Clerk auth, `ADMIN_ROLES` (`owner`/`admin`), server-derived `organizationId`, and `cost_read` rate limiting. `/dashboard/costs` renders loading, error/forbidden/rate-limited, empty, unavailable-cost notice, and daily/model/task breakdown views.
 
@@ -14299,6 +14345,29 @@ Global Step 78 implements **Phase 11, Step 7** (`docs/architecture/17-implementa
 - **IAM & Data/Edge Definitions:** Confused-deputy-protected ECS execution/task roles (`api`, `trusted_workers`, `broker`) with zero `taskRoleArn` and a dedicated `analysis_execution` role (no Secrets Manager/KMS) for `analysis`; Broker `ecs:DescribeTasks` scoped to `arn:aws:ecs:<region>:<account>:task/<cluster>/*` + `ecs:cluster` condition (retaining `*` only for `ecr:GetAuthorizationToken` per AWS ECR Service Authorization Reference and `logs:DescribeLogGroups` in an isolated VPC Flow Logs statement per AWS CloudWatch Logs Service Authorization Reference, while `logs:DescribeLogStreams` is scoped to `aws_cloudwatch_log_group.flow_logs.arn` and `CreateLogStream`/`PutLogEvents` are scoped to `:log-stream:*`); RDS PostgreSQL 18 (`db_engine_version = "18.7"`, `rds.force_ssl = 1`, KMS external ARN, Multi-AZ + deletion-protected read replica in prod; Enhanced Monitoring deferred to Step 86), ElastiCache Valkey (`cache_engine_version = "8.1"`, `valkey8`; `8.2` assessed as compatible `valkey8` minor upgrade; `9.1`/`valkey9` not introduced without app compatibility; TLS + KMS + prod Multi-AZ failover), private S3 buckets (CMK `aws:kms` in prod; versioning/Object Lock/CRR deferred to Step 87; access logs/notifications to Steps 86–87), and internet-facing ALB (HTTP `301` -> HTTPS TLS 1.3; access logs deferred to Step 86) + Regional WAFv2 (`AWSManagedRulesKnownBadInputsRuleSet` + KMS-wired `waf_logs`). Exact RDS/Valkey minor versions must be reverified post-Step-96 before provisioning.
 - **Static Validation & Final Acceptance (`[x]` Passed; Production Readiness `false`):** `terraform fmt -check -recursive infra/` (`Terraform v1.17.3`), `terraform validate` (`staging` & `production`), `.terraform.lock.hcl` (`windows_amd64` + `linux_amd64`, `hashicorp/aws v5.100.0`), `scripts/teardown-staging.ps1` (fixed `$PSScriptRoot` default in `param()` body; AST parse `0` errors; preview mode local-only `exit 0`; `-Execute` / production guards fail-closed `exit 1`), and `git diff --check` **passed**. CloudWatch Logs IAM policies (`trusted_execution`, `analysis_execution`, `flow_logs_permissions`, `logs_endpoint`) are narrowed to explicit service/VPC log groups and `:log-stream:*`. Machine-readable raw scanner outputs and 59 individual triage records (`original_severity: null` preserved for Checkov) are exported in `infra/evidence/`: `checkov` (`3.4.15`) reported `488 passed, 30 failed, 0 skipped` (`0` unresolved High/Critical Step 80 defects; `CKV_AWS_356` High resolved in Step 80; `CKV2_AWS_5` has 3 verified cross-module false positives [`alb`, `database`, `cache`] and 5 deferred to **Steps 81–82**; `CKV_AWS_21`/`144`/`CKV2_AWS_61` deferred to **Step 87**; `CKV_AWS_118`/`91`/`18`/`CKV2_AWS_62` deferred to **Steps 86–87**; `CKV_AWS_378` tracked to **Step 84**/Post-Step-96; staging cost defaults to Post-Step-96; `CKV_AWS_260`/`CKV2_AWS_76` intentional/mitigated). `tfsec` (`v1.28.14`, SHA256-verified) reported `14` findings in `staging` and `12` in `production` (all 6 `HIGH` findings independently assessed as `Info`), while `tfsec infra/ --force-all-dirs` **failed with panic** (`panic: value is unknown` in `defsec v0.84.1` on standalone `modules/storage`). Production readiness remains `false` pending Steps 81–96 and Post-Step-96 AWS provisioning.
 - **Learning & Archive Records:** [`learning/implementations/phase-12/step-80-production-iac-iam-network-policy-definitions.md`](../learning/implementations/phase-12/step-80-production-iac-iam-network-policy-definitions.md), [`learning/notes/80. Production IaC, IAM & Network Policy Definitions.md`](../learning/notes/80.%20Production%20IaC,%20IAM%20&%20Network%20Policy%20Definitions.md), [`learning/interviews/80. Step 80 Production IaC, IAM & Network Policy Definitions Interview CheatSheet.md`](../learning/interviews/80.%20Step%2080%20Production%20IaC,%20IAM%20&%20Network%20Policy%20Definitions%20Interview%20CheatSheet.md), [`prompts/cursor or gemini/phase-12/phase-12-step-80-archive.md`](../prompts/cursor%20or%20gemini/phase-12/phase-12-step-80-archive.md).
+
+---
+
+## Global Step 81: Production Containerization, Local Image Security & Next.js Security Configuration
+
+- **Scope & Artifacts (`$0.00` AWS Spend):**
+  - Root `.dockerignore` excluding `.git`, `node_modules`, `.pnpm-store`, `.next`/`dist`/`build`/`coverage`, `.env`/`.env.*` (preserving `.env.example`), `*.pem`/`*.key`, `infra/`, `docs/`, `learning/`, `prompts/`, `fixtures/`, `scripts/`, and test files while keeping workspace manifests, `pnpm-lock.yaml`, and source trees intact.
+  - **Base Image Pinning & CVE-2026-124747 Remediation (`apps/api/Dockerfile`, `apps/web/Dockerfile`, `apps/workers/Dockerfile`):**
+    - *Affected CVE & Packages:* `CVE-2026-124747` in Alpine `3.25.1` affecting `busybox`, `busybox-binsh`, and `ssl_client` (`1.38.0-r9`, fixed in `1.38.0-r12`).
+    - *Chosen Remediation & Base Digest Retention:* Inspected `node:24-alpine` and `node:24-alpine3.25` via `docker buildx imagetools inspect`; both still resolve to `sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f` (built `2026-12-16T02:46:13Z`) with `1.38.0-r9`. Retained the pinned base digest `sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f` and added a targeted `RUN apk add --no-cache --upgrade busybox busybox-binsh ssl_client` in each Dockerfile's shared `base` stage rather than running a broad `apk upgrade` or reverting to a mutable tag.
+    - *Final Installed Versions:* Verified `busybox-1.38.0-r13`, `busybox-binsh-1.38.0-r13`, and `ssl_client-1.38.0-r13` in all four final images (`fluxora-api:step81`, `fluxora-web:step81`, `fluxora-analysis-sandbox:step81`, `fluxora-workers:step81`).
+    - *Reproducibility Implications:* The base OS/Node layers remain pinned by multi-arch index digest (`node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f`), and application dependencies are pinned via `pnpm-lock.yaml` (`--frozen-lockfile`). However, the targeted `apk add --no-cache --upgrade` introduces a build-time dependency on Alpine `v3.25/main` (`cdn.alpinelinux.org`) for those three packages (`--no-cache` builds resolve the latest `v3.25/main` BusyBox revision dynamically at build time if `-r13` is later superseded, avoiding breakage from exact revision pinning while keeping all other base packages untouched; once `node:24-alpine` publishes a new official digest with `>= 1.38.0-r12`, the `apk` step can be removed). Consequently, these builds provide digest-pinned base identity and lockfile-pinned application dependencies rather than full bit-for-bit build reproducibility (which is not required by Step 81).
+  - `apps/api/Dockerfile`: Multi-stage `node:24-alpine` build (`base` -> `deps` with `corepack prepare pnpm@10.34.5` & `pnpm install --frozen-lockfile --prod --filter @fluxora/api...` -> `runner` stripping `npm`/`npx`/`corepack`, creating `fluxora` UID/GID `10001`, setting `/app` to `root:root` with `a+rX` so `fluxora` has read/execute access without general write access to root-owned application files, and preserving `node --experimental-strip-types --import ./src/telemetry.ts src/server.ts`).
+  - `apps/workers/Dockerfile`: Multi-stage `node:24-alpine` build (`base` -> `deps` with `pnpm install --frozen-lockfile --prod --filter @fluxora/workers...`) with two distinct runtime targets:
+    1. `analysis-sandbox`: **Dependency-isolated, non-root image target (`UID/GID 10001`) for untrusted Phase 3 static analysis** (`ENTRYPOINT ["node", "--experimental-strip-types", "src/analyze/sandbox-worker.ts"]`).
+       - *Implemented in Step 81 (image-level dependency reduction):* Separate `analysis-sandbox` Docker build target, non-root execution as `fluxora` UID/GID `10001` (with `root:root` `/app` and `a+rX` permissions), reduced runtime dependency set, and exclusion of database (`@fluxora/db`), infrastructure (`@fluxora/infrastructure`), observability (`@fluxora/observability`), telemetry, AI, and worker-runner modules as documented and verified.
+       - *Not established merely by building this image (runtime-enforced controls belonging to Step 82 remediation work):* Network isolation, read-only container root filesystem (`--read-only`), dropped Linux capabilities, `no-new-privileges`, CPU/memory/process limits, and kernel or orchestrator-enforced sandbox isolation.
+    2. `workers` (default target): Trusted non-root (`10001:10001`) worker runtime preserving OpenTelemetry initialization (`CMD ["node", "--experimental-strip-types", "--import", "./src/telemetry.ts", "src/run.ts"]`).
+  - `apps/web/Dockerfile` & `apps/web/next.config.ts` (`apps/web/src/security/headers.ts`, `apps/web/src/security/headers.test.ts`): Enables `output: "standalone"` with monorepo `outputFileTracingRoot`, builds with `pnpm --filter @fluxora/web build`, copies `.next/standalone` and `.next/static` into a non-root (`10001:10001`) `node:24-alpine` runner where `/app` is `root:root`-owned (`chmod -R a+rX /app`) and `fluxora:fluxora` is explicitly granted write access to `/app/apps/web/.next/cache` (these are image filesystem ownership/permission controls and do not prove the container root filesystem is mounted read-only via `--read-only` at runtime; API and Web `/app` permissions are likewise image-level filesystem controls rather than runtime `--read-only` enforcement). Upgrades `next` (`16.5.2`) and `sharp` (`0.35.6`), and configures `Content-Security-Policy` (no `unsafe-eval`, no broad wildcards, explicit Clerk/Turnstile/API origins, documented `unsafe-inline` for Next.js App Router hydration & React Flow/Clerk inline styles), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and HTTPS-gated `Strict-Transport-Security: max-age=31536000` (without `includeSubDomains`/`preload` and omitted on local HTTP). Also adds `@fluxora/evidence` (`packages/evidence`), `projection.ts`, `analysis.ts`, and `tar@^8.1.9` (`package-snapshot.ts`) to decouple `analysis-sandbox` from `@fluxora/db`.
+- **Verification Status (`[x]` — Local Builds, Security Headers & Trivy Scans Passed in WSL; Live Multi-Service Runtime & Post-Step-96 AWS Deferred):**
+  - **Passed locally & in Ubuntu 24.04.1 WSL:** `pnpm build`, `pnpm lint`, `pnpm lint:evidence`, `pnpm typecheck`, `@fluxora/web` Vitest suite (`21` files, `330` tests including `src/security/headers.test.ts`), sequential `docker build` for all four images (`fluxora-api:step81`, `fluxora-web:step81`, `fluxora-workers:step81`, `fluxora-analysis-sandbox:step81`), non-root `fluxora` (`UID 10001` / `GID 10001`), zero `.env*` files, and final-image `busybox-1.38.0-r13` / `busybox-binsh-1.38.0-r13` / `ssl_client-1.38.0-r13` verification across all four images, in-image `next@16.5.2`/`sharp@0.35.6` verification (noting Yarn `v1.22.22` remains in `node:24-alpine` base), `fluxora-web:step81` smoke test on `127.0.0.1:3100/login` (with dummy Clerk env returning `HTTP/1.1 307 Temporary Redirect` -> `/sign-in` with CSP/security headers; without Clerk env it returns `500`; real Clerk auth not verified), `analysis-sandbox` representative `stdin`/`stdout` smoke test (`{"ok":true,...}` on synthetic TS input; does not prove unsupported languages), and Trivy `0.77.0` (vuln DB `2026-12-18`) `HIGH,CRITICAL` (`--scanners vuln --exit-code 1`: `0` findings, `CVE-2026-124747` resolved) + secret (`--scanners secret --exit-code 1`: `0` findings) scans across all four images (within selected severity/pattern scope).
+  - **Deferred / Not Runtime-Verified (Explicitly Out of Step 81 Scope):** Full live boot of `api` and `workers` against RDS PostgreSQL, Valkey/Redis, S3, and real Clerk authentication; runtime kernel/orchestrator sandbox isolation flags (Step 82); and AWS ECR push / ECS Fargate deployment (Post-Step-96, `$0.00` AWS spend). Step 81 is marked `[x]` with all mandatory local acceptance criteria satisfied.
+- **Learning & Archive Records:** [`learning/implementations/phase-12/step-81-production-containerization-and-nextjs-security.md`](../learning/implementations/phase-12/step-81-production-containerization-and-nextjs-security.md), [`learning/notes/81. Production Containerization and Next.js Security.md`](../learning/notes/81.%20Production%20Containerization%20and%20Next.js%20Security.md), [`learning/interviews/81. Step 81 Production Containerization and Next.js Security Interview CheatSheet.md`](../learning/interviews/81.%20Step%2081%20Production%20Containerization%20and%20Next.js%20Security%20Interview%20CheatSheet.md), [`prompts/cursor or gemini/phase-12/phase-12-step-81-archive.md`](../prompts/cursor%20or%20gemini/phase-12/phase-12-step-81-archive.md).
 
 ---
 

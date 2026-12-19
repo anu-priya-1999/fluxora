@@ -1,0 +1,50 @@
+# Git and IDE metadata
+.git
+.github
+.vscode
+.idea
+.agents
+.observability
+
+# Dependencies and stores
+**/node_modules
+.pnpm-store
+
+# Build outputs, caches, and test artifacts
+**/.next
+**/dist
+**/build
+**/coverage
+*.tsbuildinfo
+
+# Environment and secret files (never bake into image layers)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs and OS junk
+*.log
+.DS_Store
+Thumbs.db
+*.local
+
+# Terraform / IaC / local docs / fixtures / non-runtime directories
+infra
+docs
+learning
+prompts
+fixtures
+scripts
+docker-compose.yml
+README.md
+
+# Test files (excluded from production container build contexts)
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx
+vitest.config.ts

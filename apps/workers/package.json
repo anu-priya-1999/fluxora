@@ -16,10 +16,11 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",
     "@fluxora/db": "workspace:*",
+    "@fluxora/evidence": "workspace:*",
     "@fluxora/infrastructure": "workspace:*",
     "@fluxora/observability": "workspace:*",
     "@fluxora/shared-types": "workspace:*",
-    "tar": "^7.5.22",
+    "tar": "^8.1.9",
     "tree-sitter-wasms": "^0.1.13",
     "typescript": "~5.9.2",
     "web-tree-sitter": "^0.20.8"

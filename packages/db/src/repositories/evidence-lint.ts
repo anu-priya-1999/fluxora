@@ -26,6 +26,7 @@ export const DEFAULT_CONCLUSION_WRITE_TARGETS = [
   "packages/db/src/repositories/impact-analysis.ts",
   "packages/db/src/repositories/simulation-engine.ts",
   "packages/db/src/repositories/runtime-enrichment.ts",
+  "apps/workers/src/builder/projection.ts",
   "apps/workers/src/builder/graph-builder.ts",
   "apps/workers/src/pull-request/impact-handler.ts",
 ];
@@ -192,6 +193,7 @@ function checkFunctionForEvidenceCompliance(
 
   const usesEvidenceWriter =
     funcText.includes("EvidenceWriter") ||
+    funcText.includes("EvidenceBuilder") ||
     funcText.includes("writeEvidence") ||
     funcText.includes("writeEvidenceBatch") ||
     funcText.includes("writeEvidenceBatchTx") ||

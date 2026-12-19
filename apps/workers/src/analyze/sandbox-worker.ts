@@ -1,4 +1,4 @@
-import { runIncrementalPhase3Analysis } from "../incremental/runner.ts";
+import { runIncrementalPhase3Analysis } from "../incremental/analysis.ts";
 import type {
   AnalysisCacheArtifact,
   IncrementalFallbackReason,

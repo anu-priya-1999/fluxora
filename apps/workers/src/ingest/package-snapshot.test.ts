@@ -43,7 +43,6 @@ test("packages a snapshot with a stable checksum and expected files", async () =
     const listed: string[] = [];
     await tar.t({
       file: archiveA,
-      gzip: true,
       onReadEntry(entry) {
         if (entry.type === "File") {
           listed.push(entry.path.replace(/\\/g, "/"));

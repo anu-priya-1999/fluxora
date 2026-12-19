@@ -30,7 +30,11 @@ import { assertPrimaryPool } from "../pool.ts";
 import { withRoutedTenantRead, type QueryRoutingOptions } from "../routing.ts";
 import { withTenant } from "../tenant.ts";
 import { createEventClient } from "./event.ts";
-import { EvidenceIntegrityError, EvidenceWriter } from "./evidence-writer.ts";
+import {
+  EvidenceIntegrityError,
+  EvidenceValidationError,
+  EvidenceWriter,
+} from "./evidence-writer.ts";
 import {
   computeGraphDiff,
   resolveAnalysisRunCorrelationTx,
@@ -38,7 +42,7 @@ import {
 } from "./graph-diff.ts";
 import { listRuntimeEdgeEnrichmentsTx } from "./runtime-enrichment.ts";
 
-export { EvidenceIntegrityError, EvidenceWriter };
+export { EvidenceIntegrityError, EvidenceValidationError, EvidenceWriter };
 
 
 const UUID_REGEX =
@@ -62,13 +66,6 @@ export class GraphEdgeValidationError extends Error {
   constructor(message = "Graph edge fields are invalid.") {
     super(message);
     this.name = "GraphEdgeValidationError";
-  }
-}
-
-export class EvidenceValidationError extends Error {
-  constructor(message = "Evidence fields are invalid.") {
-    super(message);
-    this.name = "EvidenceValidationError";
   }
 }
 

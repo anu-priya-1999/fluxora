@@ -19,7 +19,7 @@
     "@fluxora/shared-types": "workspace:*",
     "@opentelemetry/instrumentation": "0.222.0",
     "pg": "^8.16.3",
-    "ws": "^8.22.0"
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",
@@ -28,4 +28,3 @@
     "typescript": "~5.9.2"
   }
 }
-
