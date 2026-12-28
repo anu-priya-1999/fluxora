@@ -3,15 +3,25 @@ export {
   DEFAULT_READ_REPLICA_IDLE_TIMEOUT_MS,
   DEFAULT_READ_REPLICA_MAX_POOL_SIZE,
   getDatabaseUrl,
+  getExpectedWorkerDatabaseRole,
   getMigratorDatabaseUrl,
   getReadReplicaConnectionTimeoutMs,
   getReadReplicaDatabaseUrl,
   getReadReplicaIdleTimeoutMs,
   getReadReplicaPoolMax,
   getWorkerDatabaseUrl,
+  getWorkerPoolDatabaseUrl,
+  LEGACY_SHARED_WORKER_ROLE,
   MAX_READ_REPLICA_MAX_POOL_SIZE,
   MIN_READ_REPLICA_MAX_POOL_SIZE,
+  verifyWorkerDatabaseIdentity,
+  WORKER_POOL_DATABASE_ROLES,
+  WORKER_POOL_DATABASE_URL_ENV,
+  WORKER_POOL_NAMES,
   type DatabaseUrlFallbackOptions,
+  type VerifiedWorkerDatabaseIdentity,
+  type WorkerPoolDatabaseUrlOptions,
+  type WorkerPoolName,
 } from "./config.ts";
 export { loadRootEnvFile } from "./cli/env.ts";
 export {
@@ -133,4 +143,5 @@ export * from "./repositories/telemetry.ts";
 export * from "./repositories/telemetry-correlation.ts";
 export * from "./repositories/runtime-enrichment.ts";
 export * from "./repositories/outbox-replay.ts";
+export * from "./repositories/broker-auth.ts";
 

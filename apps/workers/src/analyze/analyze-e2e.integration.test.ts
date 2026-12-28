@@ -6,7 +6,9 @@ import { Readable } from "node:stream";
 import { afterAll, beforeAll, describe, it } from "vitest";
 
 import {
+  claimNextJob,
   closePool,
+  completeJob,
   configurePool,
   createEvent,
   createOrganization,
@@ -14,6 +16,7 @@ import {
   createRepository,
   createRepositorySnapshotAndEnqueueAnalysis,
   enqueueJob,
+  failJob,
   getAnalysisRunById,
   getGithubInstallationByOrganizationId,
   getLatestCompletedAnalysisRunForRepository,
@@ -24,6 +27,7 @@ import {
   listGraphEdges,
   listGraphNodes,
   loadRootEnvFile,
+  retryFailedJob,
   updateRepository,
 } from "@fluxora/db";
 import {
@@ -39,10 +43,9 @@ import {
 } from "@fluxora/shared-types";
 
 import {
-  ensureBenchAppRoleGrants,
-  prepareBenchDatabase,
-  resolveBenchWorkerDatabaseUrl,
-} from "../benchmarks/bench-db.ts";
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "@fluxora/db/testing";
 import { buildGraphProjection } from "../builder/graph-builder.ts";
 import { createDefaultJobHandlers } from "../handlers.ts";
 import {
@@ -54,16 +57,25 @@ import { DEFAULT_INGEST_LIMITS } from "../ingest/limits.ts";
 import { SNAPSHOT_OBJECT_NAME } from "../ingest/persist-snapshot.ts";
 import { gzipTar } from "../ingest/tar-fixture.ts";
 import { runPhase3Pipeline } from "../pipeline/phase3.ts";
-import { JobWorker } from "../worker.ts";
+import { JobWorker, type WorkerJobStore } from "../worker.ts";
 import { createRepositoryAnalyzeHandler } from "./handler.ts";
 
 loadRootEnvFile();
 
+const rawIngestWorkerUrl = process.env.WORKER_INGEST_DATABASE_URL?.trim();
+const rawAnalysisWorkerUrl = process.env.WORKER_ANALYSIS_DATABASE_URL?.trim();
+const hasWorkerPoolUrls =
+  typeof rawIngestWorkerUrl === "string" &&
+  rawIngestWorkerUrl.length > 0 &&
+  typeof rawAnalysisWorkerUrl === "string" &&
+  rawAnalysisWorkerUrl.length > 0;
+
 const hasDbEnv =
-  (typeof process.env.FLUXORA_BENCH_DATABASE_URL === "string" &&
-    process.env.FLUXORA_BENCH_DATABASE_URL.trim().length > 0) ||
-  (typeof process.env.DATABASE_URL === "string" &&
-    process.env.DATABASE_URL.trim().length > 0);
+  typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+  process.env.MIGRATOR_DATABASE_URL.trim().length > 0 &&
+  typeof process.env.DATABASE_URL === "string" &&
+  process.env.DATABASE_URL.trim().length > 0 &&
+  hasWorkerPoolUrls;
 
 const describeIfDb = hasDbEnv ? describe : describe.skip;
 
@@ -79,8 +91,11 @@ function buildGitHubTarball(
 }
 
 describeIfDb("Step 73: Production repository.ingest -> repository.analyze E2E integration", () => {
+  let dbSetup: IsolatedTestDatabaseResult;
   let pool: ReturnType<typeof createPool>;
   let migratorPool: ReturnType<typeof createPool>;
+  let ingestPool: ReturnType<typeof createPool>;
+  let analysisPool: ReturnType<typeof createPool>;
   let storageDir = "";
   let storage: FilesystemObjectStorage;
   let orgAId = "";
@@ -209,15 +224,67 @@ describeIfDb("Step 73: Production repository.ingest -> repository.analyze E2E in
         : {}),
     });
 
-    return new JobWorker({
-      workerId: options?.workerId ?? "e2e-worker-1",
+    const createRoleScopedJobStore = (roleName: string): WorkerJobStore => {
+      const targetPool =
+        roleName === "fluxora_worker_ingest" ? ingestPool : analysisPool;
+      const withScopedRole = async <T>(
+        fn: (client: Parameters<typeof claimNextJob>[2]) => Promise<T>,
+      ): Promise<T> => {
+        const client = await targetPool.connect();
+        try {
+          return await fn(client);
+        } finally {
+          client.release();
+        }
+      };
+
+      return {
+        claimNextJob: (workerId, leaseSeconds, _clientOrPool, allowedTypes) =>
+          withScopedRole((client) =>
+            claimNextJob(workerId, leaseSeconds, client, allowedTypes),
+          ),
+        completeJob: (jobId, workerId) =>
+          withScopedRole((client) => completeJob(jobId, workerId, client)),
+        failJob: (jobId, workerId, errorMessage) =>
+          withScopedRole((client) =>
+            failJob(jobId, workerId, errorMessage, client),
+          ),
+        retryFailedJob: (jobId, workerId, delaySeconds, errorMessage) =>
+          withScopedRole((client) =>
+            retryFailedJob(jobId, workerId, delaySeconds, errorMessage, client),
+          ),
+      };
+    };
+
+    const workerId = options?.workerId ?? "e2e-worker-1";
+    const ingestWorker = new JobWorker({
+      workerId,
+      workerPool: "ingest",
+      jobStore: createRoleScopedJobStore("fluxora_worker_ingest"),
       handlers: createDefaultJobHandlers({
+        pool: "ingest",
         ingestHandler,
+      }),
+      retryDelaySeconds: 0,
+      useThreadedLeaseRenewal: false,
+    });
+
+    const analysisWorker = new JobWorker({
+      workerId,
+      workerPool: "analysis",
+      jobStore: createRoleScopedJobStore("fluxora_worker_analysis"),
+      handlers: createDefaultJobHandlers({
+        pool: "analysis",
         analyzeHandler,
       }),
       retryDelaySeconds: 0,
       useThreadedLeaseRenewal: false,
     });
+
+    return {
+      runOnce: async () =>
+        (await ingestWorker.runOnce()) || (await analysisWorker.runOnce()),
+    } as unknown as JobWorker;
   }
 
   async function ingestAndAnalyzeCommit(
@@ -271,9 +338,36 @@ describeIfDb("Step 73: Production repository.ingest -> repository.analyze E2E in
   }
 
   beforeAll(async () => {
-    const db = await prepareBenchDatabase();
-    await ensureBenchAppRoleGrants(db);
-    migratorPool = createPool(db.migratorBenchUrl ?? db.benchUrl);
+    dbSetup = await setupIsolatedTestDatabase({
+      requiredWorkerPools: ["ingest", "analysis"],
+      requireAppUrl: true,
+    });
+    assert.equal(
+      dbSetup.identityVerification.workers.ingest?.sessionUser,
+      "fluxora_worker_ingest",
+    );
+    assert.equal(
+      dbSetup.identityVerification.workers.analysis?.sessionUser,
+      "fluxora_worker_analysis",
+    );
+    assert.equal(dbSetup.identityVerification.app?.sessionUser, "fluxora_app");
+    assert.equal(
+      dbSetup.identityVerification.workers.ingest?.currentDatabase,
+      dbSetup.dbName,
+    );
+    assert.equal(
+      dbSetup.identityVerification.workers.analysis?.currentDatabase,
+      dbSetup.dbName,
+    );
+
+    migratorPool = dbSetup.migratorPool;
+    await migratorPool.query(`GRANT USAGE ON SCHEMA public TO fluxora_app`);
+    await migratorPool.query(`GRANT SELECT ON TABLE organizations TO fluxora_app`);
+    await migratorPool.query(`
+      GRANT SELECT, INSERT, UPDATE, DELETE
+      ON TABLE repositories, repository_snapshots, commits, analysis_runs, graph_nodes, graph_edges, evidence, events
+      TO fluxora_app
+    `);
     await migratorPool.query(
       `GRANT SELECT, INSERT, UPDATE ON TABLE public.jobs TO fluxora_app`,
     );
@@ -281,10 +375,15 @@ describeIfDb("Step 73: Production repository.ingest -> repository.analyze E2E in
       `GRANT SELECT ON TABLE public.github_installations TO fluxora_app`,
     );
 
-    const workerUrl = resolveBenchWorkerDatabaseUrl(db.dbName, process.env);
+    ingestPool = createPool(dbSetup.workerPoolUrls.ingest!);
+    dbSetup.trackPool(ingestPool);
+    analysisPool = createPool(dbSetup.workerPoolUrls.analysis!);
+    dbSetup.trackPool(analysisPool);
+
     await closePool();
-    configurePool(workerUrl);
-    pool = createPool(db.benchUrl);
+    configurePool(dbSetup.appUrl!);
+    pool = createPool(dbSetup.appUrl!);
+    dbSetup.trackPool(pool);
 
     storageDir = mkdtempSync(path.join(os.tmpdir(), "fluxora-e2e-inc-"));
     storage = new FilesystemObjectStorage({ rootDirectory: storageDir });
@@ -310,21 +409,20 @@ describeIfDb("Step 73: Production repository.ingest -> repository.analyze E2E in
       connectionStatus: "pending",
     });
     repoId = repo.id;
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
-    await closePool().catch(() => {});
-    if (storage) {
-      await storage.close();
-    }
-    if (storageDir) {
-      rmSync(storageDir, { recursive: true, force: true });
-    }
-    if (pool) {
-      await pool.end();
-    }
-    if (migratorPool) {
-      await migratorPool.end();
+    try {
+      if (storage) {
+        await storage.close();
+      }
+      if (storageDir) {
+        rmSync(storageDir, { recursive: true, force: true });
+      }
+    } finally {
+      if (dbSetup) {
+        await dbSetup.teardown();
+      }
     }
   });
 

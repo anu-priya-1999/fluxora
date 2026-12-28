@@ -11,17 +11,60 @@ import {
   createRepositorySnapshot,
   getAnalysisRunById,
   getLatestCompletedAnalysisRunForRepository,
+  getWorkerPoolDatabaseUrl,
   listEvidenceForAnalysisRun,
   listGraphEdges,
   listGraphNodes,
   loadRootEnvFile,
+  updateRepository,
+  withTenant,
 } from "@fluxora/db";
 import { FilesystemObjectStorage } from "@fluxora/infrastructure";
 
-import { prepareBenchDatabase } from "../benchmarks/bench-db.ts";
+import {
+  assertSafeBenchDatabaseUrl,
+  prepareBenchDatabase,
+} from "../benchmarks/bench-db.ts";
 import { runAndPersistIncrementalAnalysis } from "./runner.ts";
 
 loadRootEnvFile();
+
+function resolveBenchPoolUrl(
+  poolName: "ingest" | "analysis",
+  benchDbName: string,
+): string {
+  let rawUrl: string;
+  try {
+    rawUrl = getWorkerPoolDatabaseUrl(poolName);
+  } catch (error) {
+    throw new Error(
+      `Failed to resolve ${poolName} worker-pool database URL for benchmark DB "${benchDbName}": ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+
+  const parsed = new URL(rawUrl);
+  const originalDbName = decodeURIComponent(
+    parsed.pathname.replace(/^\//, ""),
+  ).trim();
+  parsed.pathname = `/${benchDbName}`;
+  const candidate = parsed.toString();
+
+  const { dbName } = assertSafeBenchDatabaseUrl(
+    candidate,
+    originalDbName.toLowerCase() !== benchDbName.toLowerCase()
+      ? rawUrl
+      : undefined,
+  );
+  if (dbName !== benchDbName) {
+    throw new Error(
+      `Safety violation: resolved ${poolName} benchmark URL targets "${dbName}", expected "${benchDbName}".`,
+    );
+  }
+
+  return candidate;
+}
 
 const hasDbEnv =
   (typeof process.env.FLUXORA_BENCH_DATABASE_URL === "string" &&
@@ -32,7 +75,9 @@ const hasDbEnv =
 const describeIfDb = hasDbEnv ? describe : describe.skip;
 
 describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () => {
-  let pool: ReturnType<typeof createPool>;
+  let appPool: ReturnType<typeof createPool>;
+  let ingestPool: ReturnType<typeof createPool>;
+  let analysisPool: ReturnType<typeof createPool>;
   let migratorPool: ReturnType<typeof createPool>;
   let storageDir = "";
   let storage: FilesystemObjectStorage;
@@ -69,7 +114,9 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
 
   beforeAll(async () => {
     const db = await prepareBenchDatabase();
-    pool = createPool(db.benchUrl);
+    appPool = createPool(db.benchUrl);
+    ingestPool = createPool(resolveBenchPoolUrl("ingest", db.dbName));
+    analysisPool = createPool(resolveBenchPoolUrl("analysis", db.dbName));
     migratorPool = createPool(db.migratorBenchUrl ?? db.benchUrl);
 
     storageDir = mkdtempSync(path.join(os.tmpdir(), "fluxora-inc-pg-"));
@@ -87,7 +134,7 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
     orgAId = orgA.id;
     orgBId = orgB.id;
 
-    const repo = await createRepository(pool, {
+    const repo = await createRepository(appPool, {
       organizationId: orgAId,
       githubRepoId: String(Math.floor(Math.random() * 1_000_000) + 30_000),
       name: `org-a/inc-repo-${suffix}`,
@@ -96,7 +143,7 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
     });
     repoId = repo.id;
 
-    const snap1 = await createRepositorySnapshot(pool, {
+    const snap1 = await createRepositorySnapshot(ingestPool, {
       organizationId: orgAId,
       repositoryId: repoId,
       commitSha: "1".repeat(40),
@@ -106,7 +153,7 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
       fileCount: baseFiles.size,
       sizeBytes: "512",
     });
-    const snap2 = await createRepositorySnapshot(pool, {
+    const snap2 = await createRepositorySnapshot(ingestPool, {
       organizationId: orgAId,
       repositoryId: repoId,
       commitSha: "2".repeat(40),
@@ -127,8 +174,14 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
     if (storageDir) {
       rmSync(storageDir, { recursive: true, force: true });
     }
-    if (pool) {
-      await pool.end();
+    if (appPool) {
+      await appPool.end();
+    }
+    if (ingestPool) {
+      await ingestPool.end();
+    }
+    if (analysisPool) {
+      await analysisPool.end();
     }
     if (migratorPool) {
       await migratorPool.end();
@@ -137,7 +190,7 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
 
   it("persists Run 1 (full) and Run 2 (incremental) without mutating Run 1 and enforces tenant isolation", async () => {
     const run1 = await runAndPersistIncrementalAnalysis({
-      pool,
+      pool: analysisPool,
       organizationId: orgAId,
       repositoryId: repoId,
       snapshotId: snap1Id,
@@ -148,12 +201,12 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
     assert.equal(run1.stats.mode, "full");
     assert.equal(run1.stats.fallbackReason, "no_previous_run");
 
-    const run1Db = await getAnalysisRunById(pool, orgAId, run1.analysisRunId);
+    const run1Db = await getAnalysisRunById(appPool, orgAId, run1.analysisRunId);
     assert.equal(run1Db?.status, "completed");
 
-    const run1Nodes = await listGraphNodes(pool, orgAId, run1.analysisRunId);
+    const run1Nodes = await listGraphNodes(appPool, orgAId, run1.analysisRunId);
     const run1Evidence = await listEvidenceForAnalysisRun(
-      pool,
+      appPool,
       orgAId,
       run1.analysisRunId,
     );
@@ -168,7 +221,7 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
     );
 
     const run2 = await runAndPersistIncrementalAnalysis({
-      pool,
+      pool: analysisPool,
       organizationId: orgAId,
       repositoryId: repoId,
       snapshotId: snap2Id,
@@ -186,17 +239,17 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
 
     // Verify Run 1 remained completely immutable
     const run1NodesAfter = await listGraphNodes(
-      pool,
+      appPool,
       orgAId,
       run1.analysisRunId,
     );
     assert.equal(run1NodesAfter.length, run1Nodes.length);
 
     // Verify Run 2 persisted nodes/edges/evidence match projection
-    const run2Nodes = await listGraphNodes(pool, orgAId, run2.analysisRunId);
-    const run2Edges = await listGraphEdges(pool, orgAId, run2.analysisRunId);
+    const run2Nodes = await listGraphNodes(appPool, orgAId, run2.analysisRunId);
+    const run2Edges = await listGraphEdges(appPool, orgAId, run2.analysisRunId);
     const run2Evidence = await listEvidenceForAnalysisRun(
-      pool,
+      appPool,
       orgAId,
       run2.analysisRunId,
     );
@@ -204,12 +257,105 @@ describeIfDb("Step 73: Incremental analysis PostgreSQL + RLS integration", () =>
     assert.equal(run2Edges.length, run2.graphProjection.edges.length);
     assert.equal(run2Evidence.length, run2.graphProjection.evidence.length);
 
-    // Cross-tenant lookup returns null
+    // Cross-tenant lookup and mutation are blocked by FORCE RLS
     const crossTenantRun = await getLatestCompletedAnalysisRunForRepository(
-      pool,
+      appPool,
       orgBId,
       repoId,
     );
     assert.equal(crossTenantRun, null);
+
+    const crossTenantNodes = await listGraphNodes(
+      appPool,
+      orgBId,
+      run2.analysisRunId,
+    );
+    assert.deepEqual(crossTenantNodes, []);
+
+    const crossTenantUpdate = await updateRepository(appPool, orgBId, repoId, {
+      defaultBranch: "hijacked",
+    });
+    assert.equal(crossTenantUpdate, null);
   }, 60_000);
+
+  it("enforces least-privilege grants, worker-pool isolation, and internal table restrictions", async () => {
+    const privRes = await migratorPool.query<{
+      app_repo_insert: boolean;
+      app_snap_insert: boolean;
+      app_run_insert: boolean;
+      app_oauth_select: boolean;
+      app_refresh_select: boolean;
+      app_broker_select: boolean;
+      app_migrations_select: boolean;
+      ingest_snap_insert: boolean;
+      ingest_run_insert: boolean;
+      analysis_run_insert: boolean;
+      analysis_snap_insert: boolean;
+    }>(`
+      SELECT
+        has_table_privilege('fluxora_app', 'public.repositories', 'INSERT') AS app_repo_insert,
+        has_table_privilege('fluxora_app', 'public.repository_snapshots', 'INSERT') AS app_snap_insert,
+        has_table_privilege('fluxora_app', 'public.analysis_runs', 'INSERT') AS app_run_insert,
+        has_table_privilege('fluxora_app', 'public.oauth_login_states', 'SELECT') AS app_oauth_select,
+        has_table_privilege('fluxora_app', 'public.refresh_sessions', 'SELECT') AS app_refresh_select,
+        has_table_privilege('fluxora_app', 'public.broker_task_authorizations', 'SELECT') AS app_broker_select,
+        has_table_privilege('fluxora_app', 'public.schema_migrations', 'SELECT') AS app_migrations_select,
+        has_table_privilege('fluxora_worker_ingest', 'public.repository_snapshots', 'INSERT') AS ingest_snap_insert,
+        has_table_privilege('fluxora_worker_ingest', 'public.analysis_runs', 'INSERT') AS ingest_run_insert,
+        has_table_privilege('fluxora_worker_analysis', 'public.analysis_runs', 'INSERT') AS analysis_run_insert,
+        has_table_privilege('fluxora_worker_analysis', 'public.repository_snapshots', 'INSERT') AS analysis_snap_insert
+    `);
+
+    const privs = privRes.rows[0];
+    assert.ok(privs);
+    assert.equal(privs.app_repo_insert, true);
+    assert.equal(privs.app_snap_insert, false);
+    assert.equal(privs.app_run_insert, false);
+    assert.equal(privs.app_oauth_select, false);
+    assert.equal(privs.app_refresh_select, false);
+    assert.equal(privs.app_broker_select, false);
+    assert.equal(privs.app_migrations_select, false);
+    assert.equal(privs.ingest_snap_insert, true);
+    assert.equal(privs.ingest_run_insert, false);
+    assert.equal(privs.analysis_run_insert, true);
+    assert.equal(privs.analysis_snap_insert, false);
+
+    // Verify runtime connection cannot query internal service tables when running as fluxora_app
+    const appUserRes = await appPool.query<{ current_user: string }>(
+      "SELECT current_user::text AS current_user",
+    );
+    if (appUserRes.rows[0]?.current_user === "fluxora_app") {
+      for (const internalTable of [
+        "oauth_login_states",
+        "refresh_sessions",
+        "broker_task_authorizations",
+        "schema_migrations",
+      ]) {
+        await assert.rejects(
+          () => appPool.query(`SELECT 1 FROM public.${internalTable} LIMIT 1`),
+          (err: unknown) =>
+            typeof err === "object" &&
+            err !== null &&
+            "code" in err &&
+            err.code === "42501",
+        );
+      }
+
+      // Verify fluxora_app cannot write worker-owned analysis_runs
+      await assert.rejects(
+        () =>
+          withTenant(appPool, orgAId, (client) =>
+            client.query(
+              `INSERT INTO public.analysis_runs (snapshot_id, status) VALUES ($1::uuid, 'running')`,
+              [snap1Id],
+            ),
+          ),
+        (err: unknown) =>
+          typeof err === "object" &&
+          err !== null &&
+          "code" in err &&
+          err.code === "42501",
+      );
+    }
+  });
 });

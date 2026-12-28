@@ -339,6 +339,7 @@ export async function claimNextJob(
   workerId: string,
   leaseSeconds = DEFAULT_LEASE_SECONDS,
   clientOrPool?: pg.Pool | pg.PoolClient,
+  allowedJobTypes?: readonly string[],
 ): Promise<Job | null> {
   if (workerId.trim().length === 0) {
     throw new Error("workerId must not be empty");
@@ -346,32 +347,63 @@ export async function claimNextJob(
 
   validateLeaseSeconds(leaseSeconds);
 
+  if (allowedJobTypes !== undefined && allowedJobTypes.length === 0) {
+    return null;
+  }
+
   return withWorkerClient(clientOrPool, async (client) => {
-    const result = await client.query<JobRow>(
-      `
-        SELECT
-          id,
-          organization_id,
-          type,
-          payload,
-          status,
-          idempotency_key,
-          attempt_count,
-          max_attempts,
-          configured_max_attempts,
-          available_at,
-          locked_at,
-          locked_by,
-          lease_expires_at,
-          last_error,
-          created_at,
-          started_at,
-          completed_at,
-          failed_at
-        FROM public.fluxora_claim_next_job($1, $2)
-      `,
-      [workerId.trim(), leaseSeconds],
-    );
+    const result =
+      allowedJobTypes !== undefined
+        ? await client.query<JobRow>(
+            `
+              SELECT
+                id,
+                organization_id,
+                type,
+                payload,
+                status,
+                idempotency_key,
+                attempt_count,
+                max_attempts,
+                configured_max_attempts,
+                available_at,
+                locked_at,
+                locked_by,
+                lease_expires_at,
+                last_error,
+                created_at,
+                started_at,
+                completed_at,
+                failed_at
+              FROM public.fluxora_claim_next_job_for_types($1, $2, $3)
+            `,
+            [workerId.trim(), leaseSeconds, [...allowedJobTypes]],
+          )
+        : await client.query<JobRow>(
+            `
+              SELECT
+                id,
+                organization_id,
+                type,
+                payload,
+                status,
+                idempotency_key,
+                attempt_count,
+                max_attempts,
+                configured_max_attempts,
+                available_at,
+                locked_at,
+                locked_by,
+                lease_expires_at,
+                last_error,
+                created_at,
+                started_at,
+                completed_at,
+                failed_at
+              FROM public.fluxora_claim_next_job($1, $2)
+            `,
+            [workerId.trim(), leaseSeconds],
+          );
 
     const row = result.rows[0];
 

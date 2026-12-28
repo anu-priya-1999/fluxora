@@ -33,6 +33,19 @@ function parseSafeRoleName(envName: string): string | null {
     throw new Error(`${envName} is not a safe SQL identifier`);
   }
 
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      `Security violation: ${envName} role-switching is forbidden in production.`,
+    );
+  }
+
+  const workerPool = process.env.FLUXORA_WORKER_POOL?.trim();
+  if (workerPool !== undefined && workerPool.length > 0) {
+    throw new Error(
+      `Security violation: ${envName} cannot override worker pool "${workerPool}" identity ("${role}").`,
+    );
+  }
+
   return role;
 }
 

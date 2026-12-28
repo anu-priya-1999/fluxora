@@ -6,7 +6,13 @@ import { fileURLToPath } from "node:url";
 import type { Worker } from "node:worker_threads";
 import { afterEach, describe, it } from "vitest";
 
-import { closePool, configurePool } from "@fluxora/db";
+import {
+  closePool,
+  configurePool,
+  getWorkerPoolDatabaseUrl,
+  localDatabaseRole,
+  verifyWorkerDatabaseIdentity,
+} from "@fluxora/db";
 import type { Job } from "@fluxora/shared-types";
 
 import type { LeaseHeartbeatWorkerData } from "./lease-heartbeat-worker.ts";
@@ -50,8 +56,10 @@ describe("Worker and heartbeat runtime identity separation", () => {
   const originalEnv = {
     DATABASE_URL: process.env.DATABASE_URL,
     WORKER_DATABASE_URL: process.env.WORKER_DATABASE_URL,
+    WORKER_ANALYSIS_DATABASE_URL: process.env.WORKER_ANALYSIS_DATABASE_URL,
     MIGRATOR_DATABASE_URL: process.env.MIGRATOR_DATABASE_URL,
     FLUXORA_DATABASE_ROLE: process.env.FLUXORA_DATABASE_ROLE,
+    FLUXORA_WORKER_POOL: process.env.FLUXORA_WORKER_POOL,
     NODE_ENV: process.env.NODE_ENV,
   };
 
@@ -167,28 +175,175 @@ describe("Worker and heartbeat runtime identity separation", () => {
     assert.equal(capturedWorkerData?.databaseRole, "fluxora_worker");
   });
 
-  it("fails clearly on production worker startup (run.ts) when WORKER_DATABASE_URL is absent", () => {
+  it("fails clearly on development and production worker startup (run.ts) when FLUXORA_WORKER_POOL or pool DB URL is absent", () => {
     const runScriptPath = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       "run.ts",
     );
 
-    const result = spawnSync(
-      process.execPath,
-      ["--experimental-strip-types", runScriptPath],
-      {
-        env: {
-          ...process.env,
-          NODE_ENV: "production",
-          DATABASE_URL:
-            "postgresql://fluxora_app:api_pw@localhost:5432/fluxora_dev",
-          WORKER_DATABASE_URL: "",
+    for (const nodeEnv of ["development", "production"] as const) {
+      const missingPool = spawnSync(
+        process.execPath,
+        ["--experimental-strip-types", runScriptPath],
+        {
+          env: {
+            ...process.env,
+            NODE_ENV: nodeEnv,
+            DATABASE_URL:
+              "postgresql://fluxora_app:api_pw@localhost:5432/fluxora_dev",
+            WORKER_DATABASE_URL:
+              "postgresql://fluxora_worker:shared_pw@localhost:5432/fluxora_dev",
+            FLUXORA_WORKER_POOL: "",
+          },
+          encoding: "utf8",
         },
-        encoding: "utf8",
-      },
+      );
+
+      assert.notEqual(missingPool.status, 0);
+      assert.match(missingPool.stderr, /FLUXORA_WORKER_POOL must be set/);
+
+      const missingPoolUrl = spawnSync(
+        process.execPath,
+        ["--experimental-strip-types", runScriptPath],
+        {
+          env: {
+            ...process.env,
+            NODE_ENV: nodeEnv,
+            DATABASE_URL:
+              "postgresql://fluxora_app:api_pw@localhost:5432/fluxora_dev",
+            WORKER_DATABASE_URL:
+              "postgresql://fluxora_worker:shared_pw@localhost:5432/fluxora_dev",
+            FLUXORA_WORKER_POOL: "analysis",
+            WORKER_ANALYSIS_DATABASE_URL: "",
+          },
+          encoding: "utf8",
+        },
+      );
+
+      assert.notEqual(missingPoolUrl.status, 0);
+      assert.match(missingPoolUrl.stderr, /WORKER_ANALYSIS_DATABASE_URL is not set/);
+    }
+  });
+
+  it("resolves the dedicated pool URL and blocks FLUXORA_DATABASE_ROLE when FLUXORA_WORKER_POOL is set", () => {
+    const analysisUrl =
+      "postgresql://fluxora_worker_analysis:analysis_pw@localhost:5432/fluxora_dev";
+    process.env.WORKER_ANALYSIS_DATABASE_URL = analysisUrl;
+    process.env.FLUXORA_WORKER_POOL = "analysis";
+    process.env.FLUXORA_DATABASE_ROLE = "fluxora_worker";
+    process.env.NODE_ENV = "development";
+
+    assert.equal(getWorkerPoolDatabaseUrl("analysis"), analysisUrl);
+    assert.throws(
+      () => localDatabaseRole(),
+      /cannot override worker pool "analysis" identity/,
+    );
+  });
+
+  it("verifies exact pool identity and rejects mismatched session/effective user, cross-pool membership, and legacy role", async () => {
+    const makeMockQueryable = (row: Record<string, unknown>) => ({
+      query: async () => ({ rows: [row] }) as never,
+    });
+
+    // 1. Successful exact pool identity verification
+    const verified = await verifyWorkerDatabaseIdentity(
+      makeMockQueryable({
+        session_user: "fluxora_worker_analysis",
+        current_user: "fluxora_worker_analysis",
+        can_login: true,
+        has_inherit: false,
+        has_queue_membership: false,
+        has_legacy_worker_membership: false,
+        other_pool_memberships: [],
+        is_superuser: false,
+        bypasses_rls: false,
+      }),
+      "analysis",
+    );
+    assert.deepEqual(verified, {
+      sessionUser: "fluxora_worker_analysis",
+      currentUser: "fluxora_worker_analysis",
+      expectedRole: "fluxora_worker_analysis",
+    });
+
+    // 2. Incorrect authenticated database identity
+    await assert.rejects(
+      () =>
+        verifyWorkerDatabaseIdentity(
+          makeMockQueryable({
+            session_user: "fluxora_worker_ingest",
+            current_user: "fluxora_worker_ingest",
+            can_login: true,
+            has_inherit: false,
+            has_queue_membership: false,
+            has_legacy_worker_membership: false,
+            other_pool_memberships: [],
+            is_superuser: false,
+            bypasses_rls: false,
+          }),
+          "analysis",
+        ),
+      /authenticated as "fluxora_worker_ingest" instead of expected "fluxora_worker_analysis"/,
     );
 
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /WORKER_DATABASE_URL is not set/);
+    // 3. Session/effective-user mismatch (SET ROLE)
+    await assert.rejects(
+      () =>
+        verifyWorkerDatabaseIdentity(
+          makeMockQueryable({
+            session_user: "fluxora_worker_analysis",
+            current_user: "fluxora_worker_ingest",
+            can_login: true,
+            has_inherit: false,
+            has_queue_membership: false,
+            has_legacy_worker_membership: false,
+            other_pool_memberships: [],
+            is_superuser: false,
+            bypasses_rls: false,
+          }),
+          "analysis",
+        ),
+      /effective role "fluxora_worker_ingest" does not match expected "fluxora_worker_analysis"/,
+    );
+
+    // 4. Cross-pool membership rejection
+    await assert.rejects(
+      () =>
+        verifyWorkerDatabaseIdentity(
+          makeMockQueryable({
+            session_user: "fluxora_worker_analysis",
+            current_user: "fluxora_worker_analysis",
+            can_login: true,
+            has_inherit: false,
+            has_queue_membership: false,
+            has_legacy_worker_membership: false,
+            other_pool_memberships: ["fluxora_worker_ingest"],
+            is_superuser: false,
+            bypasses_rls: false,
+          }),
+          "analysis",
+        ),
+      /forbidden cross-pool membership in: fluxora_worker_ingest/,
+    );
+
+    // 5. Legacy shared-role rejection (direct or via membership)
+    await assert.rejects(
+      () =>
+        verifyWorkerDatabaseIdentity(
+          makeMockQueryable({
+            session_user: "fluxora_worker",
+            current_user: "fluxora_worker",
+            can_login: false,
+            has_inherit: false,
+            has_queue_membership: false,
+            has_legacy_worker_membership: false,
+            other_pool_memberships: [],
+            is_superuser: false,
+            bypasses_rls: false,
+          }),
+          "analysis",
+        ),
+      /cannot use shared legacy role "fluxora_worker"/,
+    );
   });
 });

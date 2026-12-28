@@ -18,6 +18,9 @@ export interface LeaseHeartbeatWorkerData {
 
 export type LeaseHeartbeatMessage =
   | {
+      readonly type: "ready";
+    }
+  | {
       readonly type: "renewed";
       readonly leaseExpiresAt: string | null;
     }
@@ -30,12 +33,18 @@ export type LeaseHeartbeatMessage =
       readonly message: string;
     };
 
+export interface LeaseRenewalResult {
+  readonly leaseExpiresAt: Date | null;
+  readonly lockedBy?: string | null;
+  readonly status?: string;
+}
+
 export interface LeaseHeartbeatControllerDeps {
   readonly renewJobLease: (
     jobId: string,
     workerId: string,
     leaseSeconds: number,
-  ) => Promise<{ readonly leaseExpiresAt: Date | null }>;
+  ) => Promise<LeaseRenewalResult>;
   readonly closePool: () => Promise<void>;
   readonly postMessage: (message: LeaseHeartbeatMessage) => void;
   readonly closePort: () => void;
@@ -44,10 +53,30 @@ export interface LeaseHeartbeatControllerDeps {
 }
 
 export interface LeaseHeartbeatController {
-  readonly start: () => void;
+  readonly start: () => Promise<boolean>;
   readonly tick: () => Promise<void>;
   readonly shutdown: () => Promise<void>;
   readonly isStopped: () => boolean;
+}
+
+function isValidRenewalOwnership(
+  result: LeaseRenewalResult | null | undefined,
+  expectedWorkerId: string,
+): boolean {
+  if (
+    !result ||
+    !(result.leaseExpiresAt instanceof Date) ||
+    Number.isNaN(result.leaseExpiresAt.getTime())
+  ) {
+    return false;
+  }
+  if (result.lockedBy !== undefined && result.lockedBy !== expectedWorkerId) {
+    return false;
+  }
+  if (result.status !== undefined && result.status !== "running") {
+    return false;
+  }
+  return true;
 }
 
 export function createLeaseHeartbeatController(
@@ -59,9 +88,11 @@ export function createLeaseHeartbeatController(
 ): LeaseHeartbeatController {
   const setIntervalFn = deps.setIntervalFn ?? setInterval;
   const clearIntervalFn = deps.clearIntervalFn ?? clearInterval;
+  const expectedWorkerId = data.workerId.trim();
 
   let stopped = false;
   let inFlightPromise: Promise<void> | null = null;
+  let startPromise: Promise<boolean> | null = null;
   let shutdownPromise: Promise<void> | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -143,16 +174,81 @@ export function createLeaseHeartbeatController(
     }
   }
 
-  function start(): void {
-    if (stopped || timer !== null) {
-      return;
+  async function start(): Promise<boolean> {
+    if (stopped) {
+      return false;
     }
-    timer = setIntervalFn(() => {
-      void tick();
-    }, data.intervalMs);
-    if (typeof timer === "object" && timer !== null && "unref" in timer) {
-      (timer as NodeJS.Timeout).unref();
+    if (timer !== null) {
+      return true;
     }
+    if (startPromise !== null) {
+      return startPromise;
+    }
+
+    startPromise = (async () => {
+      let shouldShutdown = false;
+      let started = false;
+
+      const initialRun = (async () => {
+        try {
+          const updated = await deps.renewJobLease(
+            data.jobId,
+            data.workerId,
+            data.leaseSeconds,
+          );
+          if (stopped) {
+            return;
+          }
+          if (!isValidRenewalOwnership(updated, expectedWorkerId)) {
+            stopped = true;
+            stopTimer();
+            shouldShutdown = true;
+            deps.postMessage({
+              type: "lease_lost",
+              message:
+                "Initial lease renewal failed ownership verification",
+            });
+            return;
+          }
+          timer = setIntervalFn(() => {
+            void tick();
+          }, data.intervalMs);
+          if (typeof timer === "object" && timer !== null && "unref" in timer) {
+            (timer as NodeJS.Timeout).unref();
+          }
+          started = true;
+        } catch (error: unknown) {
+          if (stopped) {
+            return;
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          const isLeaseLost =
+            error instanceof JobLeaseLostError ||
+            (error instanceof Error && error.name === "JobLeaseLostError");
+
+          stopped = true;
+          stopTimer();
+          shouldShutdown = true;
+          deps.postMessage({
+            type: isLeaseLost ? "lease_lost" : "renewal_error",
+            message,
+          });
+        } finally {
+          inFlightPromise = null;
+        }
+      })();
+
+      inFlightPromise = initialRun;
+      await initialRun;
+
+      if (shouldShutdown) {
+        await shutdown();
+      }
+
+      return started;
+    })();
+
+    return startPromise;
   }
 
   return {
@@ -198,5 +294,14 @@ if (!isMainThread && parentPort !== null) {
     }
   });
 
-  controller.start();
+  void controller
+    .start()
+    .then((started) => {
+      if (started && !controller.isStopped()) {
+        port.postMessage({ type: "ready" } satisfies LeaseHeartbeatMessage);
+      }
+    })
+    .catch(async () => {
+      await controller.shutdown().catch(() => {});
+    });
 }

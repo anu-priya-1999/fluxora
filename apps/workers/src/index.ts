@@ -7,6 +7,7 @@ void sharedTypesPackageName;
 /** Workspace package identifier. */
 export const packageName = "@fluxora/workers" as const;
 export * from "./errors.ts";
+export * from "./pools.ts";
 export * from "./handlers.ts";
 export * from "./handlers/test-echo.ts";
 export * from "./worker.ts";

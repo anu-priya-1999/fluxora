@@ -3,8 +3,10 @@ import { describe, it, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import pg from "pg";
 
 import { loadRootEnvFile } from "../cli/env.ts";
-import { closePool, getPool } from "../pool.ts";
+import { WORKER_POOL_DATABASE_URL_ENV } from "../config.ts";
+import { closePool, createPool, getPool } from "../pool.ts";
 import { runMigrations } from "../migrate/runner.ts";
+import { deriveRuntimeTestDatabaseUrl } from "../testing/test-database.ts";
 import { createOrganization } from "./organization.ts";
 import { createRepository } from "./repository.ts";
 import {
@@ -72,10 +74,23 @@ const queueTestDatabaseUrl = rawQueueTestUrl ?? process.env.QUEUE_TEST_DATABASE_
 const hasQueueDatabase =
   typeof queueTestDatabaseUrl === "string" && queueTestDatabaseUrl.trim().length > 0;
 
+const rawIngestWorkerUrl = process.env[WORKER_POOL_DATABASE_URL_ENV.ingest]?.trim();
+const rawAnalysisWorkerUrl = process.env[WORKER_POOL_DATABASE_URL_ENV.analysis]?.trim();
+const hasWorkerPoolUrls =
+  typeof rawIngestWorkerUrl === "string" &&
+  rawIngestWorkerUrl.length > 0 &&
+  typeof rawAnalysisWorkerUrl === "string" &&
+  rawAnalysisWorkerUrl.length > 0;
+
 if (!hasQueueDatabase) {
   console.info(
     "[job-queue-rls.test] Skipping queue RLS integration test: FLUXORA_QUEUE_TEST_DATABASE_URL is not set. " +
       "A dedicated isolated disposable test database is required to prevent cross-tenant job claiming interference with the developer database.",
+  );
+} else if (!hasWorkerPoolUrls) {
+  console.info(
+    "[job-queue-rls.test] Skipping queue RLS integration test: WORKER_INGEST_DATABASE_URL and WORKER_ANALYSIS_DATABASE_URL must be set " +
+      "to run worker lifecycle tests via direct pool LOGIN connections without weakening migration 0045.",
   );
 }
 
@@ -171,21 +186,6 @@ async function setupTestRole(pool: pg.Pool): Promise<void> {
   );
   await pool.query(
     `GRANT SELECT, INSERT ON TABLE repositories, repository_snapshots TO ${RLS_TEST_ROLE}`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION public.fluxora_claim_next_job(text, integer) TO ${RLS_TEST_ROLE}`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION public.fluxora_complete_job(uuid, text) TO ${RLS_TEST_ROLE}`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION public.fluxora_fail_job(uuid, text, text) TO ${RLS_TEST_ROLE}`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION public.fluxora_retry_failed_job(uuid, text, integer, text) TO ${RLS_TEST_ROLE}`,
-  );
-  await pool.query(
-    `GRANT EXECUTE ON FUNCTION public.fluxora_renew_job_lease(uuid, text, integer) TO ${RLS_TEST_ROLE}`,
   );
 
   process.env.FLUXORA_DATABASE_ROLE = RLS_TEST_ROLE;
@@ -316,16 +316,59 @@ describe("queue test database safety guards", () => {
   });
 });
 
-describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tenant dispatch", () => {
+describe.skipIf(!hasQueueDatabase || !hasWorkerPoolUrls)("job queue least-privilege RLS and cross-tenant dispatch", () => {
   let pool: pg.Pool;
+  let ingestPool: pg.Pool;
+  let analysisPool: pg.Pool;
   let orgA: Awaited<ReturnType<typeof createOrganization>>;
   let orgB: Awaited<ReturnType<typeof createOrganization>>;
   const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
+
+  async function withPoolClient<T>(
+    targetPool: pg.Pool,
+    fn: (client: pg.PoolClient) => Promise<T>,
+  ): Promise<T> {
+    const client = await targetPool.connect();
+    try {
+      return await fn(client);
+    } finally {
+      client.release();
+    }
+  }
+
+  const claimIngest = (workerId: string, leaseSeconds = 60) =>
+    withPoolClient(ingestPool, (c) =>
+      claimNextJob(workerId, leaseSeconds, c, ["repository.ingest"]),
+    );
+  const completeIngest = (jobId: string, workerId: string) =>
+    withPoolClient(ingestPool, (c) => completeJob(jobId, workerId, c));
+  const failIngest = (jobId: string, workerId: string, errorMessage: string) =>
+    withPoolClient(ingestPool, (c) => failJob(jobId, workerId, errorMessage, c));
+  const retryIngest = (
+    jobId: string,
+    workerId: string,
+    retryDelaySeconds = 0,
+    errorMessage?: string,
+  ) =>
+    withPoolClient(ingestPool, (c) =>
+      retryFailedJob(jobId, workerId, retryDelaySeconds, errorMessage, c),
+    );
+  const renewIngest = (jobId: string, workerId: string, leaseSeconds = 60) =>
+    withPoolClient(ingestPool, (c) => renewJobLease(jobId, workerId, leaseSeconds, c));
 
   beforeAll(async () => {
     // 1. Verify strict server-side database isolation before running migrations or touching data
     assertApprovedQueueTestHost(queueTestDatabaseUrl!);
     const testIdentity = await verifyDatabaseIsolation(originalDatabaseUrl, queueTestDatabaseUrl!);
+
+    const ingestTestUrl = deriveRuntimeTestDatabaseUrl(
+      rawIngestWorkerUrl!,
+      testIdentity.name,
+    );
+    const analysisTestUrl = deriveRuntimeTestDatabaseUrl(
+      rawAnalysisWorkerUrl!,
+      testIdentity.name,
+    );
 
     process.env.DATABASE_URL = queueTestDatabaseUrl;
     await closePool();
@@ -350,6 +393,9 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     }
 
     await setupTestRole(pool);
+
+    ingestPool = createPool(ingestTestUrl);
+    analysisPool = createPool(analysisTestUrl);
 
     const workerRoleExists = await pool.query<{ exists: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'fluxora_worker') AS exists`,
@@ -460,6 +506,18 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
         }
       } catch (err) {
         cleanupErrors.push(new Error(`Failed to verify ${RLS_TEST_ROLE} memberships: ${(err as Error).message}`));
+      }
+
+      try {
+        await ingestPool?.end();
+      } catch (err) {
+        cleanupErrors.push(new Error(`Failed to close ingest worker pool: ${(err as Error).message}`));
+      }
+
+      try {
+        await analysisPool?.end();
+      } catch (err) {
+        cleanupErrors.push(new Error(`Failed to close analysis worker pool: ${(err as Error).message}`));
       }
 
       try {
@@ -606,7 +664,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.equal(jobB.organizationId, orgB.id);
 
     // Claim next job as worker-1 with NO tenant GUC set under non-superuser fluxora_rls_test
-    const claimed1 = await claimNextJob("worker-1", 60, pool);
+    const claimed1 = await claimIngest("worker-1", 60);
     assert.ok(claimed1 !== null, "Worker should claim first pending job");
     assert.equal(claimed1.id, jobA.id);
     assert.equal(claimed1.organizationId, orgA.id);
@@ -615,15 +673,15 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.ok(claimed1.leaseExpiresAt !== null);
 
     // Claim second job across org boundary
-    const claimed2 = await claimNextJob("worker-1", 60, pool);
+    const claimed2 = await claimIngest("worker-1", 60);
     assert.ok(claimed2 !== null, "Worker should claim second job from different org");
     assert.equal(claimed2.id, jobB.id);
     assert.equal(claimed2.organizationId, orgB.id);
     assert.equal(claimed2.status, "running");
     assert.equal(claimed2.lockedBy, "worker-1");
 
-    await completeJob(jobA.id, "worker-1", pool);
-    await completeJob(jobB.id, "worker-1", pool);
+    await completeIngest(jobA.id, "worker-1");
+    await completeIngest(jobB.id, "worker-1");
   });
 
   it("enforces worker ownership and unexpired lease on completion and failure", async () => {
@@ -637,24 +695,24 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    const claimed = await claimNextJob("worker-1", 60, pool);
+    const claimed = await claimIngest("worker-1", 60);
     assert.ok(claimed !== null);
     assert.equal(claimed.id, job.id);
 
     // Complete with wrong worker ID -> rejected
     await assert.rejects(
-      () => completeJob(job.id, "worker-wrong", pool),
+      () => completeIngest(job.id, "worker-wrong"),
       /Job completion rejected/,
     );
 
     // Fail with wrong worker ID -> rejected
     await assert.rejects(
-      () => failJob(job.id, "worker-wrong", "some error", pool),
+      () => failIngest(job.id, "worker-wrong", "some error"),
       /Job failure rejected/,
     );
 
     // Correct worker completes successfully
-    const completed = await completeJob(job.id, "worker-1", pool);
+    const completed = await completeIngest(job.id, "worker-1");
     assert.equal(completed.status, "completed");
     assert.equal(completed.lockedBy, null);
   });
@@ -670,7 +728,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    const claimed = await claimNextJob("worker-1", 1, pool);
+    const claimed = await claimIngest("worker-1", 1);
     assert.ok(claimed !== null);
     assert.equal(claimed.id, job.id);
 
@@ -682,24 +740,24 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
     // Completion after lease expiration must be rejected
     await assert.rejects(
-      () => completeJob(job.id, "worker-1", pool),
+      () => completeIngest(job.id, "worker-1"),
       /Job completion rejected/,
     );
 
     // Failure after lease expiration must be rejected
     await assert.rejects(
-      () => failJob(job.id, "worker-1", "expired fail", pool),
+      () => failIngest(job.id, "worker-1", "expired fail"),
       /Job failure rejected/,
     );
 
     // A different worker can re-claim the expired running job
-    const reclaimed = await claimNextJob("worker-2", 60, pool);
+    const reclaimed = await claimIngest("worker-2", 60);
     assert.ok(reclaimed !== null);
     assert.equal(reclaimed.id, job.id);
     assert.equal(reclaimed.lockedBy, "worker-2");
     assert.equal(reclaimed.attemptCount, 2);
 
-    await completeJob(job.id, "worker-2", pool);
+    await completeIngest(job.id, "worker-2");
   });
 
   it("enforces worker identity on retry: a different worker cannot retry a job", async () => {
@@ -712,13 +770,13 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    const claimed = await claimNextJob("worker-owner", 60, pool);
+    const claimed = await claimIngest("worker-owner", 60);
     assert.ok(claimed !== null);
     assert.equal(claimed.id, job.id);
 
     // Different worker tries to retry the running job -> rejected
     await assert.rejects(
-      () => retryFailedJob(job.id, "worker-impostor", 5, "retry error", pool),
+      () => retryIngest(job.id, "worker-impostor", 5, "retry error"),
       /Job retry rejected/,
     );
 
@@ -730,7 +788,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.equal(verifyRunning.rows[0]?.status, "running");
     assert.equal(verifyRunning.rows[0]?.locked_by, "worker-owner");
 
-    await completeJob(job.id, "worker-owner", pool);
+    await completeIngest(job.id, "worker-owner");
   });
 
   it("rejects retry when the lease has expired", async () => {
@@ -743,7 +801,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    const claimed = await claimNextJob("worker-1", 60, pool);
+    const claimed = await claimIngest("worker-1", 60);
     assert.ok(claimed !== null);
 
     // Artificially expire lease
@@ -754,15 +812,15 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
     // Retry rejected because lease is expired
     await assert.rejects(
-      () => retryFailedJob(job.id, "worker-1", 5, "error", pool),
+      () => retryIngest(job.id, "worker-1", 5, "error"),
       /Job retry rejected/,
     );
 
     // Re-claimed by another worker after lease expiration
-    const reclaimed = await claimNextJob("worker-2", 60, pool);
+    const reclaimed = await claimIngest("worker-2", 60);
     assert.ok(reclaimed !== null);
     assert.equal(reclaimed.id, job.id);
-    await completeJob(job.id, "worker-2", pool);
+    await completeIngest(job.id, "worker-2");
   });
 
   it("non-retryable failures remain failed/dead-lettered and cannot be retried", async () => {
@@ -775,11 +833,11 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    const claimed = await claimNextJob("worker-1", 60, pool);
+    const claimed = await claimIngest("worker-1", 60);
     assert.ok(claimed !== null);
 
     // Worker records non-retryable failure via failJob
-    const failed = await failJob(job.id, "worker-1", "permanent schema violation", pool);
+    const failed = await failIngest(job.id, "worker-1", "permanent schema violation");
     assert.equal(failed.status, "failed");
     assert.equal(failed.lastError, "permanent schema violation");
     assert.equal(failed.lockedBy, null);
@@ -787,7 +845,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
     // Attempting to retry a job in failed status via worker retry is rejected
     await assert.rejects(
-      () => retryFailedJob(job.id, "worker-1", 5, "retry attempt", pool),
+      () => retryIngest(job.id, "worker-1", 5, "retry attempt"),
       /Job retry rejected/,
     );
   });
@@ -803,17 +861,16 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    const claimed = await claimNextJob("worker-1", 60, pool);
+    const claimed = await claimIngest("worker-1", 60);
     assert.ok(claimed !== null);
     assert.equal(claimed.attemptCount, 1);
 
     // Atomic retry transition
-    const retried = await retryFailedJob(
+    const retried = await retryIngest(
       job.id,
       "worker-1",
       30,
       "temporary network glitch",
-      pool,
     );
 
     assert.equal(retried.status, "pending");
@@ -828,7 +885,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
     // Cannot retry again immediately because status is now 'pending' (not running/leased)
     await assert.rejects(
-      () => retryFailedJob(job.id, "worker-1", 10, "second retry", pool),
+      () => retryIngest(job.id, "worker-1", 10, "second retry"),
       /Job retry rejected/,
     );
   });
@@ -844,18 +901,17 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    const claimed = await claimNextJob("worker-1", 60, pool);
+    const claimed = await claimIngest("worker-1", 60);
     assert.ok(claimed !== null);
     assert.equal(claimed.attemptCount, 1);
     assert.equal(claimed.maxAttempts, 1);
 
     // Worker attempts retry on exhausted job -> transitions to dead_letter
-    const deadLettered = await retryFailedJob(
+    const deadLettered = await retryIngest(
       job.id,
       "worker-1",
       5,
       "final failure error",
-      pool,
     );
 
     assert.equal(deadLettered.status, "dead_letter");
@@ -876,17 +932,17 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
     // Job is pending: cannot retry
     await assert.rejects(
-      () => retryFailedJob(job.id, "worker-1", 0, undefined, pool),
+      () => retryIngest(job.id, "worker-1", 0, undefined),
       /Job retry rejected/,
     );
 
-    const claimed = await claimNextJob("worker-1", 60, pool);
+    const claimed = await claimIngest("worker-1", 60);
     assert.ok(claimed !== null);
-    await completeJob(job.id, "worker-1", pool);
+    await completeIngest(job.id, "worker-1");
 
     // Job is completed: cannot retry
     await assert.rejects(
-      () => retryFailedJob(job.id, "worker-1", 0, undefined, pool),
+      () => retryIngest(job.id, "worker-1", 0, undefined),
       /Job retry rejected/,
     );
   });
@@ -1033,7 +1089,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Initial claim
-    const claimed = await claimNextJob("worker-crashed", 60, pool);
+    const claimed = await claimIngest("worker-crashed", 60);
     assert.ok(claimed !== null);
     assert.equal(claimed.id, job.id);
     assert.equal(claimed.attemptCount, 1);
@@ -1046,7 +1102,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Claim attempt by next worker: must not reclaim the expired job because attempt limit is exhausted
-    const nextClaim = await claimNextJob("worker-recovering", 60, pool);
+    const nextClaim = await claimIngest("worker-recovering", 60);
     assert.equal(nextClaim, null, "Exhausted expired job must not be claimed");
 
     // Verify terminal dead_letter status and metadata cleanup in the database
@@ -1086,7 +1142,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Attempt 1: First claim
-    const claim1 = await claimNextJob("worker-1", 60, pool);
+    const claim1 = await claimIngest("worker-1", 60);
     assert.ok(claim1 !== null);
     assert.equal(claim1.id, job.id);
     assert.equal(claim1.attemptCount, 1);
@@ -1098,7 +1154,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Attempt 2: Second claim should succeed with attempt_count = 2
-    const claim2 = await claimNextJob("worker-2", 60, pool);
+    const claim2 = await claimIngest("worker-2", 60);
     assert.ok(claim2 !== null, "Second worker should reclaim the expired job");
     assert.equal(claim2.id, job.id);
     assert.equal(claim2.attemptCount, 2);
@@ -1112,7 +1168,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Attempt 3: Third claim must return null and dead-letter the job without incrementing attempt_count
-    const claim3 = await claimNextJob("worker-3", 60, pool);
+    const claim3 = await claimIngest("worker-3", 60);
     assert.equal(claim3, null, "Exhausted job must not be claimed on third attempt");
 
     const rowRes = await pool.query<{
@@ -1148,7 +1204,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Initial claim: attempt 1
-    const claim1 = await claimNextJob("worker-1", 60, pool);
+    const claim1 = await claimIngest("worker-1", 60);
     assert.ok(claim1 !== null);
     assert.equal(claim1.attemptCount, 1);
 
@@ -1159,14 +1215,14 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Claim next: attempt 2 reclaimed
-    const claim2 = await claimNextJob("worker-2", 60, pool);
+    const claim2 = await claimIngest("worker-2", 60);
     assert.ok(claim2 !== null);
     assert.equal(claim2.id, job.id);
     assert.equal(claim2.attemptCount, 2);
     assert.equal(claim2.lockedBy, "worker-2");
 
     // Clean completion
-    await completeJob(job.id, "worker-2", pool);
+    await completeIngest(job.id, "worker-2");
   });
 
   it("crash recovery (exhausted pending row): a pending row already at or above max_attempts is not claimed and safely dead-lettered", async () => {
@@ -1187,7 +1243,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Claim: must not claim this row and must dead-letter it
-    const claimed = await claimNextJob("worker-1", 60, pool);
+    const claimed = await claimIngest("worker-1", 60);
     assert.equal(claimed, null, "Exhausted pending row must never be returned to worker");
 
     const rowRes = await pool.query<{
@@ -1219,13 +1275,13 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Worker claims initial attempt (lease expires in 60 seconds)
-    const claimed = await claimNextJob("worker-owner", 60, pool);
+    const claimed = await claimIngest("worker-owner", 60);
     assert.ok(claimed !== null);
     assert.equal(claimed.id, job.id);
     assert.equal(claimed.attemptCount, 1);
 
     // Another worker calls claim while the lease is still active
-    const otherClaim = await claimNextJob("worker-intruder", 60, pool);
+    const otherClaim = await claimIngest("worker-intruder", 60);
     assert.equal(otherClaim, null, "Job with active lease must not be claimed or dead-lettered");
 
     // Verify job is still running and owned by worker-owner
@@ -1240,7 +1296,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.equal(row.attempt_count, 1);
 
     // Original owner can complete normally
-    await completeJob(job.id, "worker-owner", pool);
+    await completeIngest(job.id, "worker-owner");
   });
 
   it("crash recovery (metadata cleanup): dead-lettered crashed jobs have all lock and lease fields cleared with terminal timestamps", async () => {
@@ -1254,7 +1310,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    await claimNextJob("worker-crash-cleanup", 60, pool);
+    await claimIngest("worker-crash-cleanup", 60);
 
     // Expire lease
     await pool.query(
@@ -1263,7 +1319,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Trigger cleanup via claimNextJob
-    await claimNextJob("worker-sweeper", 60, pool);
+    await claimIngest("worker-sweeper", 60);
 
     const rowRes = await pool.query<{
       status: string;
@@ -1297,8 +1353,8 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       },
       pool,
     );
-    await claimNextJob("worker-std", 60, pool);
-    const failed = await failJob(failJobItem.id, "worker-std", "explicit failure", pool);
+    await claimIngest("worker-std", 60);
+    const failed = await failIngest(failJobItem.id, "worker-std", "explicit failure");
     assert.equal(failed.status, "failed");
     assert.equal(failed.lastError, "explicit failure");
 
@@ -1312,17 +1368,17 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       },
       pool,
     );
-    await claimNextJob("worker-std", 60, pool);
-    const retried = await retryFailedJob(retryJobItem.id, "worker-std", 0, "transient error", pool);
+    await claimIngest("worker-std", 60);
+    const retried = await retryIngest(retryJobItem.id, "worker-std", 0, "transient error");
     assert.equal(retried.status, "pending");
     assert.equal(retried.attemptCount, 1);
 
     // 3. Complete retried job on next claim
-    const reclaimed = await claimNextJob("worker-std-2", 60, pool);
+    const reclaimed = await claimIngest("worker-std-2", 60);
     assert.ok(reclaimed !== null);
     assert.equal(reclaimed.id, retryJobItem.id);
     assert.equal(reclaimed.attemptCount, 2);
-    const completed = await completeJob(retryJobItem.id, "worker-std-2", pool);
+    const completed = await completeIngest(retryJobItem.id, "worker-std-2");
     assert.equal(completed.status, "completed");
   });
 
@@ -1337,7 +1393,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       },
       pool,
     );
-    await claimNextJob("worker-init-1", 60, pool);
+    await claimIngest("worker-init-1", 60);
     await pool.query(
       `UPDATE jobs SET lease_expires_at = now() - interval '10 seconds' WHERE id = $1`,
       [jobExhausted.id],
@@ -1356,9 +1412,9 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
     // Run 3 concurrent claim operations
     const results = await Promise.all([
-      claimNextJob("concurrent-w1", 60, pool),
-      claimNextJob("concurrent-w2", 60, pool),
-      claimNextJob("concurrent-w3", 60, pool),
+      claimIngest("concurrent-w1", 60),
+      claimIngest("concurrent-w2", 60),
+      claimIngest("concurrent-w3", 60),
     ]);
 
     const nonNullClaims = results.filter((j) => j !== null);
@@ -1376,7 +1432,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.equal(deadLetterRes.rows[0]?.status, "dead_letter");
     assert.equal(deadLetterRes.rows[0]?.attempt_count, 1);
 
-    await completeJob(jobValid.id, claimedValid.lockedBy, pool);
+    await completeIngest(jobValid.id, claimedValid.lockedBy);
   });
 
   it("crash recovery (tenant and role security): cross-tenant queue claims work under non-superuser role while tenant boundaries are enforced", async () => {
@@ -1391,7 +1447,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Claim under non-superuser RLS_TEST_ROLE without tenant context
-    const claimedA = await claimNextJob("worker-cross-1", 60, pool);
+    const claimedA = await claimIngest("worker-cross-1", 60);
     assert.ok(claimedA !== null);
     assert.equal(claimedA.organizationId, orgA.id);
 
@@ -1402,7 +1458,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Next worker claims under non-superuser role -> dead-letters expired job across tenant boundary safely
-    const claimNothing = await claimNextJob("worker-cross-2", 60, pool);
+    const claimNothing = await claimIngest("worker-cross-2", 60);
     assert.equal(claimNothing, null);
 
     const rowRes = await pool.query<{ status: string }>(
@@ -1426,7 +1482,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
       // Perform maxAttempts claims with simulated crashes
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-        const claimed = await claimNextJob(`worker-inv-${maxAttempts}-${attempt}`, 60, pool);
+        const claimed = await claimIngest(`worker-inv-${maxAttempts}-${attempt}`, 60);
         assert.ok(claimed !== null, `Claim at attempt ${attempt} of ${maxAttempts} must succeed`);
         assert.equal(claimed.attemptCount, attempt, `attemptCount must equal ${attempt}`);
         assert.ok(
@@ -1442,7 +1498,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       }
 
       // Next claim after all attempts exhausted: MUST return null and dead-letter
-      const overflowClaim = await claimNextJob(`worker-inv-${maxAttempts}-overflow`, 60, pool);
+      const overflowClaim = await claimIngest(`worker-inv-${maxAttempts}-overflow`, 60);
       assert.equal(overflowClaim, null, "Exhausted job must not be claimed after limit reached");
 
       // Check database row
@@ -1476,7 +1532,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       },
       pool,
     );
-    const claimedRunning = await claimNextJob("worker-initial", 60, pool);
+    const claimedRunning = await claimIngest("worker-initial", 60);
     assert.ok(claimedRunning !== null);
     assert.equal(claimedRunning.id, runningJob.id);
     assert.equal(claimedRunning.attemptCount, 1);
@@ -1658,25 +1714,25 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.ok(job.attemptCount <= job.maxAttempts);
 
     // 2. Claim attempt 1
-    const claimed1 = await claimNextJob("worker-life-1", 60, pool);
+    const claimed1 = await claimIngest("worker-life-1", 60);
     assert.ok(claimed1 !== null && claimed1.id === job.id);
     assert.equal(claimed1.attemptCount, 1);
     assert.ok(claimed1.attemptCount <= claimed1.maxAttempts);
 
     // 3. Fail and retry
-    const retried = await retryFailedJob(job.id, "worker-life-1", 0, "Transient error", pool);
+    const retried = await retryIngest(job.id, "worker-life-1", 0, "Transient error");
     assert.equal(retried.status, "pending");
     assert.equal(retried.attemptCount, 1);
     assert.ok(retried.attemptCount <= retried.maxAttempts);
 
     // 4. Claim attempt 2 (final attempt)
-    const claimed2 = await claimNextJob("worker-life-2", 60, pool);
+    const claimed2 = await claimIngest("worker-life-2", 60);
     assert.ok(claimed2 !== null && claimed2.id === job.id);
     assert.equal(claimed2.attemptCount, 2);
     assert.ok(claimed2.attemptCount <= claimed2.maxAttempts);
 
     // 5. Complete job
-    const completed = await completeJob(job.id, "worker-life-2", pool);
+    const completed = await completeIngest(job.id, "worker-life-2");
     assert.equal(completed.status, "completed");
     assert.equal(completed.attemptCount, 2);
     assert.ok(completed.attemptCount <= completed.maxAttempts);
@@ -1736,7 +1792,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.equal(fetched.configuredMaxAttempts, 4);
 
     // 5. claimNextJob returns configuredMaxAttempts
-    const claimed = await claimNextJob("worker-cfg-test", 60, pool);
+    const claimed = await claimIngest("worker-cfg-test", 60);
     assert.ok(claimed !== null);
     assert.equal(claimed.configuredMaxAttempts, claimed.maxAttempts);
 
@@ -1956,7 +2012,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     );
 
     // Complete job returns original configured limit
-    const completedJob = await completeJob(fix1Id!, "worker-rec-1", pool);
+    const completedJob = await completeIngest(fix1Id!, "worker-rec-1");
     assert.equal(completedJob.status, "completed");
     assert.equal(completedJob.attemptCount, 5);
     assert.equal(completedJob.maxAttempts, 5);
@@ -1975,7 +2031,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       [fix2Id],
     );
 
-    const deadLetterJob = await failJob(fix2Id!, "worker-rec-2", "terminal crash", pool);
+    const deadLetterJob = await failIngest(fix2Id!, "worker-rec-2", "terminal crash");
     assert.equal(deadLetterJob.status, "dead_letter");
     assert.equal(deadLetterJob.attemptCount, 4);
     assert.equal(deadLetterJob.maxAttempts, 4);
@@ -1994,7 +2050,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       [fix3Id],
     );
 
-    const failedJob = await failJob(fix3Id!, "worker-rec-3", "transient failure", pool);
+    const failedJob = await failIngest(fix3Id!, "worker-rec-3", "transient failure");
     assert.equal(failedJob.status, "failed");
     assert.equal(failedJob.attemptCount, 2);
     assert.equal(failedJob.maxAttempts, 4);
@@ -2013,7 +2069,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       [fix4Id],
     );
 
-    const retriedJob = await retryFailedJob(fix4Id!, "worker-rec-4", 15, "retry reason", pool);
+    const retriedJob = await retryIngest(fix4Id!, "worker-rec-4", 15, "retry reason");
     assert.equal(retriedJob.status, "pending");
     assert.equal(retriedJob.attemptCount, 2);
     assert.equal(retriedJob.maxAttempts, 4);
@@ -2032,7 +2088,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       [fix5Id],
     );
 
-    const retriedDlJob = await retryFailedJob(fix5Id!, "worker-rec-5", 15, "retry at limit", pool);
+    const retriedDlJob = await retryIngest(fix5Id!, "worker-rec-5", 15, "retry at limit");
     assert.equal(retriedDlJob.status, "dead_letter");
     assert.equal(retriedDlJob.attemptCount, 5);
     assert.equal(retriedDlJob.maxAttempts, 5);
@@ -2056,7 +2112,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.equal(fetchedNull?.maxAttempts, 3, "operational maxAttempts must remain intact");
 
     // 2. completeJob preserves configuredMaxAttempts = null
-    const completedNull = await completeJob(fixNullId!, "worker-rec-null", pool);
+    const completedNull = await completeIngest(fixNullId!, "worker-rec-null");
     assert.equal(completedNull.configuredMaxAttempts, null, "completeJob must preserve null configuredMaxAttempts");
     assert.equal(completedNull.maxAttempts, 3);
 
@@ -2081,7 +2137,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     const fixFailNullId = fixFailNullRes.rows[0]?.id;
 
     // 4. failJob preserves configuredMaxAttempts = null
-    const failedNull = await failJob(fixFailNullId!, "worker-rec-fail-null", "test error", pool);
+    const failedNull = await failIngest(fixFailNullId!, "worker-rec-fail-null", "test error");
     assert.equal(failedNull.configuredMaxAttempts, null, "failJob must preserve null configuredMaxAttempts");
     assert.equal(failedNull.maxAttempts, 3);
 
@@ -2091,7 +2147,7 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       `UPDATE jobs SET status = 'running', locked_by = 'worker-rec-fail-null', lease_expires_at = now() + interval '300 seconds' WHERE id = $1`,
       [fixFailNullId],
     );
-    const retriedNull = await retryFailedJob(fixFailNullId!, "worker-rec-fail-null", 10, "transient error", pool);
+    const retriedNull = await retryIngest(fixFailNullId!, "worker-rec-fail-null", 10, "transient error");
     assert.equal(retriedNull.configuredMaxAttempts, null, "retryFailedJob must preserve null configuredMaxAttempts");
     assert.equal(retriedNull.maxAttempts, 3);
   });
@@ -2106,26 +2162,26 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       pool,
     );
 
-    const claimed = await claimNextJob("worker-renew-owner", 2, pool);
+    const claimed = await claimIngest("worker-renew-owner", 2);
     assert.ok(claimed !== null);
     assert.equal(claimed.id, job.id);
     const initialExpiry = claimed.leaseExpiresAt!.getTime();
 
     // Wrong worker cannot renew
     await assert.rejects(
-      () => renewJobLease(job.id, "worker-renew-impostor", 30, pool),
+      () => renewIngest(job.id, "worker-renew-impostor", 30),
       (err: unknown) => err instanceof JobLeaseLostError,
     );
 
     // Owning worker renews lease
     await new Promise((r) => setTimeout(r, 50));
-    const renewed = await renewJobLease(job.id, "worker-renew-owner", 30, pool);
+    const renewed = await renewIngest(job.id, "worker-renew-owner", 30);
     assert.equal(renewed.lockedBy, "worker-renew-owner");
     assert.equal(renewed.status, "running");
     assert.ok(renewed.leaseExpiresAt!.getTime() > initialExpiry);
 
     // Second worker cannot claim while renewed lease is active
-    const stealAttempt = await claimNextJob("worker-renew-thief", 30, pool);
+    const stealAttempt = await claimIngest("worker-renew-thief", 30);
     assert.equal(stealAttempt, null);
 
     // Simulate lease expiration in DB
@@ -2136,33 +2192,33 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
     // Expired lease cannot be resurrected by old worker
     await assert.rejects(
-      () => renewJobLease(job.id, "worker-renew-owner", 30, pool),
+      () => renewIngest(job.id, "worker-renew-owner", 30),
       (err: unknown) => err instanceof JobLeaseLostError,
     );
 
     // Reclaimed by second worker
-    const reclaimed = await claimNextJob("worker-renew-thief", 30, pool);
+    const reclaimed = await claimIngest("worker-renew-thief", 30);
     assert.ok(reclaimed !== null);
     assert.equal(reclaimed.id, job.id);
     assert.equal(reclaimed.lockedBy, "worker-renew-thief");
 
     // Old worker cannot renew or complete after reclamation
     await assert.rejects(
-      () => renewJobLease(job.id, "worker-renew-owner", 30, pool),
+      () => renewIngest(job.id, "worker-renew-owner", 30),
       (err: unknown) => err instanceof JobLeaseLostError,
     );
     await assert.rejects(
-      () => completeJob(job.id, "worker-renew-owner", pool),
+      () => completeIngest(job.id, "worker-renew-owner"),
       /not owned by the worker or its lease has expired/,
     );
 
     // New owner completes cleanly
-    const completed = await completeJob(job.id, "worker-renew-thief", pool);
+    const completed = await completeIngest(job.id, "worker-renew-thief");
     assert.equal(completed.status, "completed");
 
     // Completed job cannot be renewed
     await assert.rejects(
-      () => renewJobLease(job.id, "worker-renew-thief", 30, pool),
+      () => renewIngest(job.id, "worker-renew-thief", 30),
       (err: unknown) => err instanceof JobLeaseLostError,
     );
   });
@@ -2191,10 +2247,11 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
 
   async function withWorkerSession<T>(
     fn: (client: pg.PoolClient) => Promise<T>,
+    roleName = "fluxora_worker",
   ): Promise<T> {
     const client = await pool.connect();
     try {
-      await client.query("SET ROLE fluxora_worker");
+      await client.query(`SET ROLE ${roleName}`);
       return await fn(client);
     } finally {
       try {
@@ -2282,9 +2339,19 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
     assert.equal(dupPending.configuredMaxAttempts, 4);
     assert.equal(dupPending.availableAt.getTime(), created.availableAt.getTime());
 
-    // 10. Claim -> fail -> retry -> re-claim -> complete via fluxora_queue security-definer functions as fluxora_worker
-    await withWorkerSession(async (workerClient) => {
-      const claimed1 = await claimNextJob("worker-lp-1", 30, workerClient);
+    // 10. Legacy fluxora_worker is denied claim functions after migration 0043;
+    // claim -> fail -> retry -> re-claim -> complete executes via pool role fluxora_worker_analysis.
+    await withWorkerSession(async (legacyClient) => {
+      await assert.rejects(
+        () => claimNextJob("worker-lp-legacy", 30, legacyClient),
+        /permission denied/i,
+      );
+    });
+
+    await withPoolClient(analysisPool, async (workerClient) => {
+      const claimed1 = await claimNextJob("worker-lp-1", 30, workerClient, [
+        "repository.analyze",
+      ]);
       assert.ok(claimed1 !== null);
       assert.equal(claimed1.id, created.id);
       assert.equal(claimed1.status, "running");
@@ -2311,7 +2378,9 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
       assert.equal(retried.status, "pending");
       assert.equal(retried.lastError, "transient error");
 
-      const claimed2 = await claimNextJob("worker-lp-2", 30, workerClient);
+      const claimed2 = await claimNextJob("worker-lp-2", 30, workerClient, [
+        "repository.analyze",
+      ]);
       assert.ok(claimed2 !== null);
       assert.equal(claimed2.id, created.id);
       assert.equal(claimed2.attemptCount, 2);
@@ -2329,7 +2398,9 @@ describe.skipIf(!hasQueueDatabase)("job queue least-privilege RLS and cross-tena
           maxAttempts: 1,
         }),
       );
-      const claimedFail = await claimNextJob("worker-lp-fail", 30, workerClient);
+      const claimedFail = await claimNextJob("worker-lp-fail", 30, workerClient, [
+        "repository.analyze",
+      ]);
       assert.ok(claimedFail !== null);
       assert.equal(claimedFail.id, failTarget.id);
       const failed = await failJob(failTarget.id, "worker-lp-fail", "terminal error", workerClient);

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { PostgresBrokerAuthStore } from "@fluxora/db";
 import {
   GraphEdgeProvenances,
   GraphEdgeTypes,
@@ -38,6 +39,21 @@ import {
   type PreviousAnalysisRunRef,
 } from "../incremental/types.ts";
 import { normalizePosixPath, type SnapshotFileMap } from "../modules/graph.ts";
+import {
+  assertNoObsoleteTaskTokenEnv,
+  BrokerAuthError,
+  BrokerAuthProtocol,
+  InMemoryBrokerAuthStore,
+  sha256Hex,
+  type BrokerAuthStore,
+  type BrokerWorkloadProof,
+} from "./broker-auth.ts";
+import {
+  buildDefaultContainerPolicy,
+  CONTAINER_MAX_OUTPUT_BYTES,
+  DockerContainerRuntime,
+  type ContainerRuntime,
+} from "./container-runtime.ts";
 import type { SandboxWorkerRequest } from "./sandbox-worker.ts";
 
 export const DEFAULT_ANALYSIS_MAX_HEAP_MB = 512;
@@ -47,8 +63,8 @@ export const DEFAULT_SANDBOX_TIMEOUT_MS = 180_000;
 export const MAX_SANDBOX_TIMEOUT_MS = 600_000;
 export const DEFAULT_SANDBOX_TERMINATION_TIMEOUT_MS = 2_000;
 export const MAX_SANDBOX_TERMINATION_TIMEOUT_MS = 30_000;
-export const DEFAULT_SANDBOX_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
-export const MAX_SANDBOX_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
+export const DEFAULT_SANDBOX_MAX_OUTPUT_BYTES = CONTAINER_MAX_OUTPUT_BYTES;
+export const MAX_SANDBOX_MAX_OUTPUT_BYTES = CONTAINER_MAX_OUTPUT_BYTES;
 export const DEFAULT_MAX_SANDBOX_NODES = 250_000;
 export const DEFAULT_MAX_SANDBOX_EDGES = 500_000;
 export const DEFAULT_MAX_SANDBOX_EVIDENCE = 750_000;
@@ -139,9 +155,22 @@ export interface RunIsolatedPhase3Options {
     readonly maxAstDepth?: number;
   };
   readonly signal?: AbortSignal;
-  /** Optional override for testing custom worker scripts (tests only). */
+  /** Trusted worker identity bound into BrokerAuthProtocol authorizations. */
+  readonly workerId?: string;
+  /** Optional BrokerAuthStore (defaults to PostgresBrokerAuthStore in production, InMemoryBrokerAuthStore in tests). */
+  readonly brokerAuthStore?: BrokerAuthStore;
+  /** Optional container runtime adapter (defaults to DockerContainerRuntime in production). */
+  readonly containerRuntime?: ContainerRuntime;
+  /** Optional container resource limit overrides (validated against documented maxima). */
+  readonly containerLimits?: {
+    readonly cpuLimit?: number;
+    readonly memoryMb?: number;
+    readonly pidsLimit?: number;
+    readonly tmpfsMb?: number;
+  };
+  /** Optional override for testing custom worker scripts (non-production tests only). */
   readonly workerScriptPath?: string;
-  /** Optional override for deterministic subprocess lifecycle testing (tests only). */
+  /** Optional override for deterministic subprocess lifecycle testing (non-production tests only). */
   readonly spawnSubprocess?: typeof spawn;
 }
 
@@ -157,6 +186,9 @@ export interface RunIsolatedPhase3Options {
 export async function runIsolatedPhase3Analysis(
   options: RunIsolatedPhase3Options,
 ): Promise<IncrementalPhase3AnalysisResult> {
+  assertNoObsoleteTaskTokenEnv(process.env);
+
+  const isProduction = process.env.NODE_ENV === "production";
   const timeoutMs = validatePositiveIntegerBound(
     "timeoutMs",
     options.timeoutMs ?? DEFAULT_SANDBOX_TIMEOUT_MS,
@@ -198,106 +230,216 @@ export async function runIsolatedPhase3Analysis(
     );
   }
 
-  const workerScriptPath = options.workerScriptPath ?? SANDBOX_WORKER_PATH;
+  const useContainerRuntime =
+    isProduction ||
+    options.containerRuntime !== undefined ||
+    process.env.FLUXORA_ANALYSIS_RUNTIME === "docker";
+
+  if (isProduction && (options.workerScriptPath !== undefined || options.spawnSubprocess !== undefined)) {
+    throw permanentIngestionError(
+      "misconfigured",
+      "Node.js subprocess overrides are forbidden in production; container isolation is mandatory",
+      { repositoryStatus: "error" },
+    );
+  }
+
+  const brokerAuthStore =
+    options.brokerAuthStore ??
+    (isProduction
+      ? new PostgresBrokerAuthStore()
+      : new InMemoryBrokerAuthStore());
+  const brokerAuth = new BrokerAuthProtocol({
+    brokerId: `fluxora-broker-${process.pid}`,
+    workerId: options.workerId ?? `fluxora-worker-${process.pid}`,
+    store: brokerAuthStore,
+  });
+
+  const brokerBootstrap = brokerAuth.getBootstrapContext("phase3.static_analyze");
+  const brokerEnvelope = await brokerAuth.issueTaskAuthorization({
+    organizationId: options.organizationId,
+    taskId: options.analysisRunId,
+    workloadType: "analysis",
+    permittedOperations: ["phase3.static_analyze"],
+    ttlMs: timeoutMs,
+  });
+
   const expectedFilePaths = new Set(
     Array.from(options.files.keys(), (filePath) => normalizePosixPath(filePath)),
   );
 
-  const sandboxCwd = await mkdtemp(path.join(tmpdir(), "fluxora-sandbox-"));
-  let terminationConfirmed = true;
-  let unconfirmedTerminationReason: string | undefined;
-  let cleanupPromise: Promise<void> | undefined;
+  const buildRequest = (): SandboxWorkerRequest => ({
+    organizationId: options.organizationId,
+    repositoryId: options.repositoryId,
+    snapshotId: options.snapshotId,
+    analysisRunId: options.analysisRunId,
+    files: Array.from(options.files.entries()),
+    ...(options.rootDir !== undefined ? { rootDir: options.rootDir } : {}),
+    ...(options.tsconfigPath !== undefined
+      ? { tsconfigPath: options.tsconfigPath }
+      : {}),
+    ...(options.parserVersions !== undefined
+      ? { parserVersions: options.parserVersions }
+      : {}),
+    ...(options.previousAnalysisRun !== undefined
+      ? {
+          previousAnalysisRun:
+            options.previousAnalysisRun === null
+              ? null
+              : {
+                  id: options.previousAnalysisRun.id,
+                  snapshotId: options.previousAnalysisRun.snapshotId,
+                  status: options.previousAnalysisRun.status,
+                  parserVersions: options.previousAnalysisRun.parserVersions,
+                },
+        }
+      : {}),
+    ...(options.preloadedCache !== undefined
+      ? { preloadedCache: options.preloadedCache }
+      : {}),
+    brokerBootstrap,
+    brokerAuth: brokerEnvelope,
+  });
 
-  const removeSandboxCwd = (): Promise<void> => {
-    if (cleanupPromise === undefined) {
-      cleanupPromise = rm(sandboxCwd, {
-        recursive: true,
-        force: true,
-        maxRetries: 3,
-        retryDelay: 50,
-      }).catch((cleanupError: unknown) => {
-        const detail =
-          cleanupError instanceof Error
-            ? `${cleanupError.name}: ${cleanupError.message}`
-            : String(cleanupError);
-        console.warn(
-          `[sandbox] failed to remove temporary working directory ${sandboxCwd}: ${detail}`,
-        );
-      });
+  let authConsumed = false;
+  const revokeUnconsumedAuthorization = async (): Promise<void> => {
+    if (authConsumed) {
+      return;
     }
-    return cleanupPromise;
+    try {
+      await brokerAuth.revokeTaskAuthorization({
+        tokenId: brokerEnvelope.claims.tokenId,
+        organizationId: options.organizationId,
+        taskId: options.analysisRunId,
+        workloadType: "analysis",
+      });
+    } catch {
+      // Best-effort cleanup: preserve the original error and avoid logging credentials;
+      // durable expiry remains the fallback if the store is unavailable.
+    }
   };
 
   try {
-    const request: SandboxWorkerRequest = {
-      organizationId: options.organizationId,
-      repositoryId: options.repositoryId,
-      snapshotId: options.snapshotId,
-      analysisRunId: options.analysisRunId,
-      files: Array.from(options.files.entries()),
-      ...(options.rootDir !== undefined ? { rootDir: options.rootDir } : {}),
-      ...(options.tsconfigPath !== undefined
-        ? { tsconfigPath: options.tsconfigPath }
-        : {}),
-      ...(options.parserVersions !== undefined
-        ? { parserVersions: options.parserVersions }
-        : {}),
-      ...(options.previousAnalysisRun !== undefined
-        ? {
-            previousAnalysisRun:
-              options.previousAnalysisRun === null
-                ? null
-                : {
-                    id: options.previousAnalysisRun.id,
-                    snapshotId: options.previousAnalysisRun.snapshotId,
-                    status: options.previousAnalysisRun.status,
-                    parserVersions: options.previousAnalysisRun.parserVersions,
-                  },
-          }
-        : {}),
-      ...(options.preloadedCache !== undefined
-        ? { preloadedCache: options.preloadedCache }
-        : {}),
+    if (useContainerRuntime) {
+      const runtime = options.containerRuntime ?? new DockerContainerRuntime();
+      const policy = buildDefaultContainerPolicy({
+        ...(options.containerLimits?.cpuLimit !== undefined
+          ? { cpuLimit: options.containerLimits.cpuLimit }
+          : {}),
+        memoryMb: options.containerLimits?.memoryMb ?? maxHeapMb,
+        ...(options.containerLimits?.pidsLimit !== undefined
+          ? { pidsLimit: options.containerLimits.pidsLimit }
+          : {}),
+        ...(options.containerLimits?.tmpfsMb !== undefined
+          ? { tmpfsMb: options.containerLimits.tmpfsMb }
+          : {}),
+      });
+
+      const containerResult = await runtime.runAnalysisContainer({
+        stdinJson: JSON.stringify(buildRequest()),
+        timeoutMs,
+        terminationTimeoutMs,
+        maxOutputBytes,
+        policy,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      });
+
+      return await parseVerifyAndValidateSandboxOutput({
+        rawStdout: containerResult.stdout,
+        expected: {
+          organizationId: options.organizationId,
+          repositoryId: options.repositoryId,
+          snapshotId: options.snapshotId,
+          analysisRunId: options.analysisRunId,
+          filePaths: expectedFilePaths,
+        },
+        limits: outputLimits,
+        brokerAuth,
+        issuedEnvelope: brokerEnvelope,
+        allowLegacyUnauthenticatedMock: false,
+        onAuthConsumed: () => {
+          authConsumed = true;
+        },
+      });
+    }
+
+    // Non-production unit-test subprocess path (never reachable when NODE_ENV=production).
+    const workerScriptPath = options.workerScriptPath ?? SANDBOX_WORKER_PATH;
+    const sandboxCwd = await mkdtemp(path.join(tmpdir(), "fluxora-sandbox-"));
+    let terminationConfirmed = true;
+    let unconfirmedTerminationReason: string | undefined;
+    let cleanupPromise: Promise<void> | undefined;
+
+    const removeSandboxCwd = (): Promise<void> => {
+      if (cleanupPromise === undefined) {
+        cleanupPromise = rm(sandboxCwd, {
+          recursive: true,
+          force: true,
+          maxRetries: 3,
+          retryDelay: 50,
+        }).catch((cleanupError: unknown) => {
+          const detail =
+            cleanupError instanceof Error
+              ? `${cleanupError.name}: ${cleanupError.message}`
+              : String(cleanupError);
+          console.warn(
+            `[sandbox] failed to remove temporary working directory ${sandboxCwd}: ${detail}`,
+          );
+        });
+      }
+      return cleanupPromise;
     };
 
-    const rawStdout = await spawnAnalysisSubprocess({
-      workerScriptPath,
-      sandboxCwd,
-      maxHeapMb,
-      timeoutMs,
-      terminationTimeoutMs,
-      maxOutputBytes,
-      stdinJson: JSON.stringify(request),
-      ...(options.signal !== undefined ? { signal: options.signal } : {}),
-      ...(options.spawnSubprocess !== undefined
-        ? { spawnSubprocess: options.spawnSubprocess }
-        : {}),
-      onUnconfirmedTermination: (reason) => {
-        terminationConfirmed = false;
-        unconfirmedTerminationReason = reason;
-      },
-      onConfirmedLateClose: () => removeSandboxCwd(),
-    });
+    try {
+      const rawStdout = await spawnAnalysisSubprocess({
+        workerScriptPath,
+        sandboxCwd,
+        maxHeapMb,
+        timeoutMs,
+        terminationTimeoutMs,
+        maxOutputBytes,
+        stdinJson: JSON.stringify(buildRequest()),
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        ...(options.spawnSubprocess !== undefined
+          ? { spawnSubprocess: options.spawnSubprocess }
+          : {}),
+        onUnconfirmedTermination: (reason) => {
+          terminationConfirmed = false;
+          unconfirmedTerminationReason = reason;
+        },
+        onConfirmedLateClose: () => removeSandboxCwd(),
+      });
 
-    return parseAndValidateSandboxOutput(
-      rawStdout,
-      {
-        organizationId: options.organizationId,
-        repositoryId: options.repositoryId,
-        snapshotId: options.snapshotId,
-        analysisRunId: options.analysisRunId,
-        filePaths: expectedFilePaths,
-      },
-      outputLimits,
-    );
-  } finally {
-    if (!terminationConfirmed) {
-      console.warn(
-        `[sandbox] skipping temporary working directory cleanup for ${sandboxCwd}: child process termination could not be confirmed (${unconfirmedTerminationReason ?? "unknown reason"})`,
-      );
-    } else {
-      await removeSandboxCwd();
+      return await parseVerifyAndValidateSandboxOutput({
+        rawStdout,
+        expected: {
+          organizationId: options.organizationId,
+          repositoryId: options.repositoryId,
+          snapshotId: options.snapshotId,
+          analysisRunId: options.analysisRunId,
+          filePaths: expectedFilePaths,
+        },
+        limits: outputLimits,
+        brokerAuth,
+        issuedEnvelope: brokerEnvelope,
+        allowLegacyUnauthenticatedMock:
+          options.workerScriptPath !== undefined ||
+          options.spawnSubprocess !== undefined,
+        onAuthConsumed: () => {
+          authConsumed = true;
+        },
+      });
+    } finally {
+      if (!terminationConfirmed) {
+        console.warn(
+          `[sandbox] skipping temporary working directory cleanup for ${sandboxCwd}: child process termination could not be confirmed (${unconfirmedTerminationReason ?? "unknown reason"})`,
+        );
+      } else {
+        await removeSandboxCwd();
+      }
     }
+  } catch (error) {
+    await revokeUnconsumedAuthorization();
+    throw error;
   }
 }
 
@@ -422,6 +564,7 @@ function spawnAnalysisSubprocess(
     const stdoutChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    let stderrTail = "";
     let settled = false;
     let timedOut = false;
     let aborted = false;
@@ -459,6 +602,24 @@ function spawnAnalysisSubprocess(
           permanentIngestionError(
             "unsafe_archive",
             "repository analysis stderr exceeded the maximum allowed size",
+            { repositoryStatus: "error" },
+          ),
+        );
+        return;
+      }
+      // Detect V8 fatal OOM immediately: on Linux with pipe core_pattern handlers
+      // (e.g. WSL /wsl-capture-crash or systemd-coredump), SIGABRT from abort()
+      // can stall child process exit past timeoutMs while capturing a core dump.
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-1024);
+      if (
+        stderrTail.includes("FATAL ERROR:") &&
+        (stderrTail.includes("JavaScript heap out of memory") ||
+          stderrTail.includes("Allocation failed"))
+      ) {
+        fail(
+          permanentIngestionError(
+            "unsafe_archive",
+            "repository analysis sandbox ran out of memory",
             { repositoryStatus: "error" },
           ),
         );
@@ -2164,14 +2325,20 @@ function isValidPhase3AndStats(
   return true;
 }
 
-function parseAndValidateSandboxOutput(
-  rawStdout: string,
-  expected: SandboxExpectedScope,
-  limits: SandboxOutputLimits,
-): IncrementalPhase3AnalysisResult {
+async function parseVerifyAndValidateSandboxOutput(params: {
+  readonly rawStdout: string;
+  readonly expected: SandboxExpectedScope;
+  readonly limits: SandboxOutputLimits;
+  readonly brokerAuth: BrokerAuthProtocol;
+  readonly issuedEnvelope: Awaited<
+    ReturnType<BrokerAuthProtocol["issueTaskAuthorization"]>
+  >;
+  readonly allowLegacyUnauthenticatedMock: boolean;
+  readonly onAuthConsumed?: () => void;
+}): Promise<IncrementalPhase3AnalysisResult> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawStdout);
+    parsed = JSON.parse(params.rawStdout);
   } catch {
     throw permanentIngestionError(
       "unsafe_archive",
@@ -2189,15 +2356,40 @@ function parseAndValidateSandboxOutput(
   }
 
   const result = parsed["result"];
+  const workloadProof = parsed["workloadProof"] as BrokerWorkloadProof | undefined;
+
+  if (workloadProof !== undefined || !params.allowLegacyUnauthenticatedMock) {
+    try {
+      await params.brokerAuth.verifyAndConsumeWorkloadResult({
+        issuedEnvelope: params.issuedEnvelope,
+        proof: workloadProof,
+        expectedOrganizationId: params.expected.organizationId,
+        expectedTaskId: params.expected.analysisRunId,
+        expectedResultDigestSha256: sha256Hex(JSON.stringify(result)),
+        requiredOperation: "phase3.static_analyze",
+      });
+      params.onAuthConsumed?.();
+    } catch (error) {
+      if (error instanceof BrokerAuthError) {
+        throw permanentIngestionError(
+          "unsafe_archive",
+          `repository analysis broker authentication failed (${error.code})`,
+          { repositoryStatus: "error" },
+        );
+      }
+      throw error;
+    }
+  }
+
   if (
     !isPlainObject(result) ||
-    !isValidCacheArtifact(result["cacheArtifact"], expected, limits) ||
-    !isValidGraphProjection(result["graphProjection"], expected, limits) ||
+    !isValidCacheArtifact(result["cacheArtifact"], params.expected, params.limits) ||
+    !isValidGraphProjection(result["graphProjection"], params.expected, params.limits) ||
     !isValidPhase3AndStats(
       result["phase3"],
       result["stats"],
-      expected,
-      limits,
+      params.expected,
+      params.limits,
     )
   ) {
     throw permanentIngestionError(

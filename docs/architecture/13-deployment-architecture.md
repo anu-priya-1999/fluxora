@@ -75,12 +75,13 @@ merge to main
 
 - Forward-only, additive-first migrations (add nullable column → backfill → make required in a later migration) to avoid deploy-time locking issues on large tables as data grows.
 - Migrations run as a separate CI/CD step before new application code is deployed, with the constraint that application code must remain compatible with both the pre- and post-migration schema during the rollout window (classic expand/contract pattern).
-- **Separate PostgreSQL runtime identities:**
+- **Separate PostgreSQL runtime vs. migration identities:**
   - `DATABASE_URL`: API runtime, authenticated as `fluxora_app`.
-  - `WORKER_DATABASE_URL`: worker runtime and lease-heartbeat threads, authenticated as `fluxora_worker`.
-  - `MIGRATOR_DATABASE_URL`: migration and reset operations, authenticated as a suitably provisioned migration administrator (with explicit backwards-compatible fallback to `DATABASE_URL` in CI/test setups where needed).
-- **Administrator-provisioned service roles:** `fluxora_app` and `fluxora_worker` are provisioned out-of-band by a database administrator as `LOGIN` roles with `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`. Ordinary application migrations never create privileged login roles; instead, migrations conditionally `GRANT`/`REVOKE` permissions when `fluxora_app` or `fluxora_worker` exist, so both roles must be provisioned **before** running migrations.
-- **Password management:** Set and rotate role passwords out-of-band using `ALTER ROLE fluxora_app WITH PASSWORD '<secret>'` / `ALTER ROLE fluxora_worker WITH PASSWORD '<secret>'` (generated via a cryptographically random generator and stored in the deployment secrets manager, never committed to source control).
+  - `WORKER_<POOL>_DATABASE_URL` (`WORKER_INGEST_DATABASE_URL`, `WORKER_ANALYSIS_DATABASE_URL`, `WORKER_IMPACT_DATABASE_URL`, `WORKER_SIMULATION_DATABASE_URL`, `WORKER_AI_DATABASE_URL`) selected via `FLUXORA_WORKER_POOL` (`ingest`, `analysis`, `impact`, `simulation`, `ai`): dedicated least-privilege `LOGIN NOINHERIT` worker-pool identities (`fluxora_worker_ingest`, `fluxora_worker_analysis`, `fluxora_worker_impact`, `fluxora_worker_simulation`, `fluxora_worker_ai`) used by worker runtimes and lease-heartbeat threads (`verifyWorkerDatabaseIdentity` verifies `session_user = current_user = expectedRole` at startup).
+  - `WORKER_DATABASE_URL` (retired): legacy shared `fluxora_worker` role is `NOLOGIN NOINHERIT` after Migration `0043` with `EXECUTE` revoked on job-claim, lifecycle, and broker-auth functions; retained only as an optional reference in isolated Step 72 benchmark tooling (`apps/workers/src/benchmarks/bench-db.ts`) and never accepted for worker-pool runtime startup.
+  - `MIGRATOR_DATABASE_URL`: migration and reset operations (and disposable `fluxora_it_*` integration-test provisioning), authenticated as a suitably provisioned migration administrator. **Never** pass `MIGRATOR_DATABASE_URL` to API or worker runtime processes (`JobWorker` rejects it).
+  - `READ_REPLICA_DATABASE_URL` (optional): read-replica runtime, authenticated as `fluxora_read_replica`.
+- **Administrator-provisioned service roles & local password setup:** `fluxora_app`, `fluxora_read_replica`, and the five `fluxora_worker_<pool>` roles are `LOGIN` roles with `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS` (and `NOINHERIT` for worker-pool roles). Ordinary application migrations never embed passwords or create privileged login roles. Locally, provision separate passwords interactively in `psql` via `\password <role>` after Migration `0043` and URI-encode any special characters in each URL in `.env`; in production, generate cryptographically random passwords and store them in the deployment secrets manager, rotating out-of-band via `ALTER ROLE <role> WITH PASSWORD '<secret>'`.
 
 ## 13.6 Secrets & configuration
 
@@ -101,7 +102,7 @@ merge to main
 
 ## 13.9 Disaster recovery & outbox replay
 
-- **Canonical runbook & drill:** See [`docs/operations/disaster-recovery.md`](../operations/disaster-recovery.md) for the recovery dependency order, `pg_dump`/`pg_restore` procedures, out-of-band role prerequisites (`fluxora_app`, `fluxora_worker`, `fluxora_read_replica`, `fluxora_queue`), snapshot object SHA-256 verification, controlled outbox replay (`outbox_replay_records`, Migration `0039`), and the isolated local DR drill (`pnpm dr:drill`).
+- **Canonical runbook & drill:** See [`docs/operations/disaster-recovery.md`](../operations/disaster-recovery.md) for the recovery dependency order, `pg_dump`/`pg_restore` procedures, out-of-band role prerequisites (`fluxora_app`, `fluxora_worker_ingest`, `fluxora_worker_analysis`, `fluxora_worker_impact`, `fluxora_worker_simulation`, `fluxora_worker_ai`, `fluxora_read_replica`, `fluxora_queue`, and retired `fluxora_worker`), snapshot object SHA-256 verification, controlled outbox replay (`outbox_replay_records`, Migration `0039`), and the isolated local DR drill (`pnpm dr:drill`).
 - **Production DR prerequisites not yet configured:** Automated scheduled PostgreSQL backups, WAL archiving / PITR, off-site immutable backup storage, and S3 bucket versioning / cross-region replication are **not** provisioned by `docker-compose.yml` and remain production deployment prerequisites.
 
 ## 13.10 Pre-AWS Terraform IaC, IAM & Network Policy Definitions (Global Step 80)

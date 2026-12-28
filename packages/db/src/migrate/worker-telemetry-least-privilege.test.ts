@@ -175,7 +175,7 @@ describeIfDb("Migration 0035: worker telemetry least-privilege integration", () 
     }
   });
 
-  it("preserves queue and lease function EXECUTE permissions for fluxora_worker", async () => {
+  it("revokes queue/lease EXECUTE permissions from retired legacy fluxora_worker", async () => {
     for (const fnSig of QUEUE_LEASE_FUNCTIONS) {
       const res = await db.pool.query<{ can_execute: boolean }>(
         `SELECT has_function_privilege('fluxora_worker', $1, 'EXECUTE') AS can_execute`,
@@ -183,8 +183,8 @@ describeIfDb("Migration 0035: worker telemetry least-privilege integration", () 
       );
       assert.equal(
         res.rows[0]?.can_execute,
-        true,
-        `fluxora_worker must retain EXECUTE on ${fnSig}`,
+        false,
+        `fluxora_worker must have EXECUTE revoked on ${fnSig} after migrations 0043-0044`,
       );
     }
   });

@@ -39,6 +39,11 @@ import {
   createTelemetryEnrichHandler,
 } from "./telemetry/enrich-handler.ts";
 
+import {
+  getAllowedJobTypesForPool,
+  type WorkerPool,
+} from "./pools.ts";
+
 export interface JobHandlerContext {
   readonly signal: AbortSignal;
 }
@@ -77,33 +82,52 @@ export function createDefaultJobHandlers(options?: {
   simulationNarrationHandler?: JobHandler;
   chatQueryHandler?: JobHandler;
   telemetryEnrichHandler?: JobHandler;
+  pool?: WorkerPool;
 }): JobHandlerRegistry {
-  return {
-    "test.echo": testEchoHandler,
-    [REPOSITORY_INGEST_JOB_TYPE]:
+  const factories: Record<string, () => JobHandler> = {
+    [REPOSITORY_INGEST_JOB_TYPE]: () =>
       options?.ingestHandler ??
       createRepositoryIngestHandler(createProductionIngestDependencies()),
-    [REPOSITORY_ANALYZE_JOB_TYPE]:
+    [REPOSITORY_ANALYZE_JOB_TYPE]: () =>
       options?.analyzeHandler ??
       createRepositoryAnalyzeHandler(createProductionAnalyzeDependencies()),
-    [PULL_REQUEST_WEBHOOK_JOB_TYPE]:
+    [PULL_REQUEST_WEBHOOK_JOB_TYPE]: () =>
       options?.pullRequestWebhookHandler ??
       createPullRequestWebhookHandler(createProductionPullRequestDependencies()),
-    [PULL_REQUEST_IMPACT_ANALYSIS_JOB_TYPE]:
+    [PULL_REQUEST_IMPACT_ANALYSIS_JOB_TYPE]: () =>
       options?.pullRequestImpactAnalysisHandler ??
       createPullRequestImpactAnalysisHandler(
         createProductionPullRequestImpactDependencies(),
       ),
-    [SIMULATION_NARRATION_JOB_TYPE]:
+    [SIMULATION_NARRATION_JOB_TYPE]: () =>
       options?.simulationNarrationHandler ??
       createSimulationNarrationHandler(
         createProductionSimulationNarrationDependencies(),
       ),
-    [CHAT_QUERY_JOB_TYPE]:
+    [CHAT_QUERY_JOB_TYPE]: () =>
       options?.chatQueryHandler ??
       createChatQueryHandler(createProductionChatQueryDependencies()),
-    [TELEMETRY_ENRICH_JOB_TYPE]:
+    [TELEMETRY_ENRICH_JOB_TYPE]: () =>
       options?.telemetryEnrichHandler ??
       createTelemetryEnrichHandler(createProductionTelemetryEnrichDependencies()),
   };
+
+  if (options?.pool !== undefined) {
+    const allowed = new Set(getAllowedJobTypesForPool(options.pool));
+    const filtered: Record<string, JobHandler> = {};
+    for (const [jobType, makeHandler] of Object.entries(factories)) {
+      if (allowed.has(jobType)) {
+        filtered[jobType] = makeHandler();
+      }
+    }
+    return filtered;
+  }
+
+  const all: Record<string, JobHandler> = {
+    "test.echo": testEchoHandler,
+  };
+  for (const [jobType, makeHandler] of Object.entries(factories)) {
+    all[jobType] = makeHandler();
+  }
+  return all;
 }

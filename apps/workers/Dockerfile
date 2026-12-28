@@ -58,6 +58,7 @@ COPY packages/evidence/src ./packages/evidence/src
 COPY packages/shared-types/package.json ./packages/shared-types/package.json
 COPY packages/shared-types/src ./packages/shared-types/src
 
+COPY apps/workers/src/analyze/broker-auth.ts ./apps/workers/src/analyze/broker-auth.ts
 COPY apps/workers/src/analyze/sandbox-worker.ts ./apps/workers/src/analyze/sandbox-worker.ts
 COPY apps/workers/src/builder/projection.ts ./apps/workers/src/builder/projection.ts
 COPY apps/workers/src/database ./apps/workers/src/database

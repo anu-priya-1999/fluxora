@@ -312,6 +312,7 @@ test("lease heartbeat controller shuts down without self-deadlock on JobLeaseLos
   let poolClosedCount = 0;
   let portClosedCount = 0;
   let clearedCount = 0;
+  let renewCalls = 0;
 
   const controller = createLeaseHeartbeatController(
     {
@@ -322,6 +323,14 @@ test("lease heartbeat controller shuts down without self-deadlock on JobLeaseLos
     },
     {
       renewJobLease: async () => {
+        renewCalls += 1;
+        if (renewCalls === 1) {
+          return {
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+            lockedBy: "w1",
+            status: "running",
+          };
+        }
         throw new JobLeaseLostError("lease lost in db");
       },
       closePool: async () => {
@@ -340,7 +349,8 @@ test("lease heartbeat controller shuts down without self-deadlock on JobLeaseLos
     },
   );
 
-  controller.start();
+  const started = await controller.start();
+  assert.equal(started, true);
 
   // Bounded timeout guarantees no self-deadlock
   await Promise.race([
@@ -984,4 +994,547 @@ test("JobWorker permanently fails job on normal PermanentJobError when heartbeat
   assert.equal(retried, false);
   assert.equal(failed, true);
   assert.equal(failedError, "invalid repository configuration");
+});
+
+test("JobWorker waits for heartbeat readiness before starting handler and cleans up on completion", async () => {
+  const { EventEmitter } = await import("node:events");
+  const job = runningJob();
+  const events: string[] = [];
+  let completed = false;
+
+  const fakeThread = new EventEmitter() as unknown as Worker & {
+    unref: () => void;
+    postMessage: (msg: unknown) => void;
+    terminate: () => Promise<number>;
+  };
+  fakeThread.unref = () => {};
+  fakeThread.postMessage = (msg: unknown) => {
+    if (msg === "stop") {
+      queueMicrotask(() => fakeThread.emit("exit", 0));
+    }
+  };
+  fakeThread.terminate = async () => 0;
+
+  const store: WorkerJobStore = {
+    async claimNextJob() {
+      return job;
+    },
+    async completeJob() {
+      completed = true;
+      return { ...job, status: "completed", completedAt: new Date() };
+    },
+    async failJob() {
+      throw new Error("should not fail");
+    },
+    async retryFailedJob() {
+      throw new Error("should not retry");
+    },
+  };
+
+  const worker = new JobWorker({
+    workerId: "w1",
+    waitForHeartbeatReady: true,
+    handlers: {
+      "repository.ingest": async () => {
+        events.push("handler_start");
+      },
+    },
+    heartbeatThreadFactory: () => fakeThread,
+    jobStore: store,
+  });
+
+  const runPromise = worker.runOnce();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(events.length, 0, "handler must not start before ready message");
+
+  events.push("emit_ready");
+  fakeThread.emit("message", { type: "ready" });
+
+  const processed = await runPromise;
+  assert.equal(processed, true);
+  assert.equal(completed, true);
+  assert.deepEqual(events, ["emit_ready", "handler_start"]);
+  assert.equal(fakeThread.listenerCount("message"), 0);
+  assert.equal(fakeThread.listenerCount("error"), 0);
+  assert.equal(fakeThread.listenerCount("exit"), 0);
+});
+
+test("JobWorker aborts startup on error before ready, cleans up worker, and never runs handler", async () => {
+  const { EventEmitter } = await import("node:events");
+  const job = runningJob();
+  let handlerCalled = false;
+  let retried = false;
+  let terminated = false;
+  const renewalErrors: Error[] = [];
+
+  const fakeThread = new EventEmitter() as unknown as Worker & {
+    unref: () => void;
+    postMessage: (msg: unknown) => void;
+    terminate: () => Promise<number>;
+  };
+  fakeThread.unref = () => {};
+  fakeThread.postMessage = () => {};
+  fakeThread.terminate = async () => {
+    terminated = true;
+    fakeThread.emit("exit", 1);
+    return 1;
+  };
+
+  const store: WorkerJobStore = {
+    async claimNextJob() {
+      return job;
+    },
+    async completeJob() {
+      throw new Error("should not complete");
+    },
+    async failJob() {
+      throw new Error("should not fail");
+    },
+    async retryFailedJob() {
+      retried = true;
+      return { ...job, status: "pending" };
+    },
+  };
+
+  const worker = new JobWorker({
+    workerId: "w1",
+    waitForHeartbeatReady: true,
+    onLeaseRenewalError: (_j, err) => renewalErrors.push(err),
+    handlers: {
+      "repository.ingest": async () => {
+        handlerCalled = true;
+      },
+    },
+    heartbeatThreadFactory: () => {
+      queueMicrotask(() => {
+        fakeThread.emit("error", new Error("init failed"));
+      });
+      return fakeThread;
+    },
+    jobStore: store,
+  });
+
+  await worker.runOnce();
+  assert.equal(handlerCalled, false, "handler must not run on startup error");
+  assert.equal(terminated, true, "failed startup must terminate worker");
+  assert.equal(retried, true);
+  assert.equal(renewalErrors.length, 1);
+  assert.ok(renewalErrors[0] instanceof HeartbeatUnavailableError);
+  assert.equal(fakeThread.listenerCount("message"), 0);
+  assert.equal(fakeThread.listenerCount("error"), 0);
+  assert.equal(fakeThread.listenerCount("exit"), 0);
+});
+
+test("JobWorker fails startup on premature worker exit before ready and never runs handler", async () => {
+  const job = runningJob();
+  let handlerCalled = false;
+  let retried = false;
+  const spawnedThreads: Worker[] = [];
+
+  const store: WorkerJobStore = {
+    async claimNextJob() {
+      return job;
+    },
+    async completeJob() {
+      throw new Error("should not complete");
+    },
+    async failJob() {
+      throw new Error("should not fail");
+    },
+    async retryFailedJob() {
+      retried = true;
+      return { ...job, status: "pending" };
+    },
+  };
+
+  const worker = new JobWorker({
+    workerId: "w1",
+    waitForHeartbeatReady: true,
+    handlers: {
+      "repository.ingest": async () => {
+        handlerCalled = true;
+      },
+    },
+    heartbeatThreadFactory: () => {
+      const thread = new Worker("process.exit(3);", { eval: true });
+      spawnedThreads.push(thread);
+      return thread;
+    },
+    jobStore: store,
+  });
+
+  await worker.runOnce();
+  assert.equal(handlerCalled, false);
+  assert.equal(retried, true);
+  assert.equal(spawnedThreads.length, 1);
+  assert.equal(spawnedThreads[0]?.listenerCount("message"), 0);
+  assert.equal(spawnedThreads[0]?.listenerCount("error"), 0);
+  assert.equal(spawnedThreads[0]?.listenerCount("exit"), 0);
+});
+
+test("JobWorker enforces heartbeat startup timeout, terminates hung worker, and skips handler", async () => {
+  const job = runningJob();
+  let handlerCalled = false;
+  let retried = false;
+  let retriedError = "";
+  const spawnedThreads: Worker[] = [];
+
+  const store: WorkerJobStore = {
+    async claimNextJob() {
+      return job;
+    },
+    async completeJob() {
+      throw new Error("should not complete");
+    },
+    async failJob() {
+      throw new Error("should not fail");
+    },
+    async retryFailedJob(_jobId, _workerId, _delaySeconds, lastError) {
+      retried = true;
+      retriedError = lastError ?? "";
+      return { ...job, status: "pending" };
+    },
+  };
+
+  const worker = new JobWorker({
+    workerId: "w1",
+    waitForHeartbeatReady: true,
+    heartbeatStartupTimeoutMs: 50,
+    handlers: {
+      "repository.ingest": async () => {
+        handlerCalled = true;
+      },
+    },
+    heartbeatThreadFactory: () => {
+      const thread = new Worker("setInterval(() => {}, 1000);", { eval: true });
+      spawnedThreads.push(thread);
+      return thread;
+    },
+    jobStore: store,
+  });
+
+  await worker.runOnce();
+  assert.equal(handlerCalled, false);
+  assert.equal(retried, true);
+  assert.match(retriedError, /failed to become ready within 50ms/);
+  assert.equal(spawnedThreads.length, 1);
+  assert.equal(spawnedThreads[0]?.listenerCount("message"), 0);
+  assert.equal(spawnedThreads[0]?.listenerCount("error"), 0);
+  assert.equal(spawnedThreads[0]?.listenerCount("exit"), 0);
+});
+
+test("JobWorker rejects invalid readiness message, terminates worker, and skips handler", async () => {
+  const { EventEmitter } = await import("node:events");
+  const job = runningJob();
+  let handlerCalled = false;
+  let retried = false;
+  let terminated = false;
+  let retriedError = "";
+
+  const fakeThread = new EventEmitter() as unknown as Worker & {
+    unref: () => void;
+    postMessage: (msg: unknown) => void;
+    terminate: () => Promise<number>;
+  };
+  fakeThread.unref = () => {};
+  fakeThread.postMessage = () => {};
+  fakeThread.terminate = async () => {
+    terminated = true;
+    fakeThread.emit("exit", 1);
+    return 1;
+  };
+
+  const store: WorkerJobStore = {
+    async claimNextJob() {
+      return job;
+    },
+    async completeJob() {
+      throw new Error("should not complete");
+    },
+    async failJob() {
+      throw new Error("should not fail");
+    },
+    async retryFailedJob(_jobId, _workerId, _delaySeconds, lastError) {
+      retried = true;
+      retriedError = lastError ?? "";
+      return { ...job, status: "pending" };
+    },
+  };
+
+  const worker = new JobWorker({
+    workerId: "w1",
+    waitForHeartbeatReady: true,
+    handlers: {
+      "repository.ingest": async () => {
+        handlerCalled = true;
+      },
+    },
+    heartbeatThreadFactory: () => {
+      queueMicrotask(() => {
+        fakeThread.emit("message", { type: "unexpected_type" });
+      });
+      return fakeThread;
+    },
+    jobStore: store,
+  });
+
+  await worker.runOnce();
+  assert.equal(handlerCalled, false);
+  assert.equal(terminated, true);
+  assert.equal(retried, true);
+  assert.match(retriedError, /unknown readiness message type/);
+  assert.equal(fakeThread.listenerCount("message"), 0);
+  assert.equal(fakeThread.listenerCount("error"), 0);
+  assert.equal(fakeThread.listenerCount("exit"), 0);
+});
+
+test("JobWorker aborts heartbeat startup on parent cancellation and cleans up worker", async () => {
+  const job = runningJob();
+  let handlerCalled = false;
+  let retried = false;
+  const spawnedThreads: Worker[] = [];
+  const abortController = new AbortController();
+
+  const store: WorkerJobStore = {
+    async claimNextJob() {
+      return job;
+    },
+    async completeJob() {
+      throw new Error("should not complete");
+    },
+    async failJob() {
+      throw new Error("should not fail");
+    },
+    async retryFailedJob() {
+      retried = true;
+      return { ...job, status: "pending" };
+    },
+  };
+
+  const worker = new JobWorker({
+    workerId: "w1",
+    waitForHeartbeatReady: true,
+    heartbeatStartupTimeoutMs: 5_000,
+    handlers: {
+      "repository.ingest": async () => {
+        handlerCalled = true;
+      },
+    },
+    heartbeatThreadFactory: () => {
+      const thread = new Worker("setInterval(() => {}, 1000);", { eval: true });
+      spawnedThreads.push(thread);
+      setTimeout(() => abortController.abort(), 30);
+      return thread;
+    },
+    jobStore: store,
+  });
+
+  await worker.runOnce(abortController.signal);
+  assert.equal(handlerCalled, false);
+  assert.equal(retried, true);
+  assert.equal(spawnedThreads.length, 1);
+  assert.equal(spawnedThreads[0]?.listenerCount("message"), 0);
+  assert.equal(spawnedThreads[0]?.listenerCount("error"), 0);
+  assert.equal(spawnedThreads[0]?.listenerCount("exit"), 0);
+});
+
+test("JobWorker aborts execution on lease loss immediately after startup", async () => {
+  const { EventEmitter } = await import("node:events");
+  const job = runningJob();
+  let handlerCalled = false;
+  let completed = false;
+  let failed = false;
+  let retried = false;
+
+  const fakeThread = new EventEmitter() as unknown as Worker & {
+    unref: () => void;
+    postMessage: (msg: unknown) => void;
+    terminate: () => Promise<number>;
+  };
+  fakeThread.unref = () => {};
+  fakeThread.postMessage = (msg: unknown) => {
+    if (msg === "stop") {
+      queueMicrotask(() => fakeThread.emit("exit", 0));
+    }
+  };
+  fakeThread.terminate = async () => 0;
+
+  const store: WorkerJobStore = {
+    async claimNextJob() {
+      return job;
+    },
+    async completeJob() {
+      completed = true;
+      return { ...job, status: "completed", completedAt: new Date() };
+    },
+    async failJob() {
+      failed = true;
+      return failedJob(job);
+    },
+    async retryFailedJob() {
+      retried = true;
+      return { ...job, status: "pending" };
+    },
+  };
+
+  const worker = new JobWorker({
+    workerId: "w1",
+    waitForHeartbeatReady: true,
+    handlers: {
+      "repository.ingest": async () => {
+        handlerCalled = true;
+      },
+    },
+    heartbeatThreadFactory: () => {
+      queueMicrotask(() => {
+        fakeThread.emit("message", { type: "ready" });
+        fakeThread.emit("message", {
+          type: "lease_lost",
+          message: "lease lost right after ready",
+        });
+      });
+      return fakeThread;
+    },
+    jobStore: store,
+  });
+
+  await worker.runOnce();
+  assert.equal(handlerCalled, false, "handler must not run if lease is already lost");
+  assert.equal(completed, false);
+  assert.equal(failed, false);
+  assert.equal(retried, false);
+  assert.equal(fakeThread.listenerCount("message"), 0);
+  assert.equal(fakeThread.listenerCount("error"), 0);
+  assert.equal(fakeThread.listenerCount("exit"), 0);
+});
+
+test("lease heartbeat controller start() fails closed on connection/auth error or invalid ownership without scheduling timer", async () => {
+  for (const scenario of [
+    {
+      name: "connection error",
+      renew: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+      expectedMessageType: "renewal_error" as const,
+    },
+    {
+      name: "lease lost",
+      renew: async () => {
+        throw new JobLeaseLostError("expired");
+      },
+      expectedMessageType: "lease_lost" as const,
+    },
+    {
+      name: "null leaseExpiresAt",
+      renew: async () => ({ leaseExpiresAt: null, lockedBy: "w1", status: "running" }),
+      expectedMessageType: "lease_lost" as const,
+    },
+    {
+      name: "mismatched lockedBy",
+      renew: async () => ({
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        lockedBy: "other-worker",
+        status: "running",
+      }),
+      expectedMessageType: "lease_lost" as const,
+    },
+  ]) {
+    const messages: LeaseHeartbeatMessage[] = [];
+    let poolClosed = 0;
+    let portClosed = 0;
+    let intervalScheduled = false;
+
+    const controller = createLeaseHeartbeatController(
+      {
+        jobId: "55555555-5555-4555-8555-555555555555",
+        workerId: "w1",
+        leaseSeconds: 60,
+        intervalMs: 100,
+      },
+      {
+        renewJobLease: scenario.renew,
+        closePool: async () => {
+          poolClosed += 1;
+        },
+        postMessage: (msg) => {
+          messages.push(msg);
+        },
+        closePort: () => {
+          portClosed += 1;
+        },
+        setIntervalFn: ((() => {
+          intervalScheduled = true;
+          return 1 as unknown as ReturnType<typeof setInterval>;
+        }) as unknown) as typeof setInterval,
+      },
+    );
+
+    const started = await controller.start();
+    assert.equal(started, false, `${scenario.name}: start() must return false`);
+    assert.equal(controller.isStopped(), true, `${scenario.name}: must be stopped`);
+    assert.equal(intervalScheduled, false, `${scenario.name}: must not schedule timer`);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0]?.type, scenario.expectedMessageType);
+    assert.equal(poolClosed, 1);
+    assert.equal(portClosed, 1);
+  }
+});
+
+test("lease heartbeat controller start() prevents overlapping recurring renewal and cleans up on concurrent shutdown", async () => {
+  const events: string[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let resolveInitial!: () => void;
+
+  const controller = createLeaseHeartbeatController(
+    {
+      jobId: "55555555-5555-4555-8555-555555555555",
+      workerId: "w1",
+      leaseSeconds: 60,
+      intervalMs: 10,
+    },
+    {
+      renewJobLease: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        events.push("renew_start");
+        if (events.length === 1) {
+          await new Promise<void>((resolve) => {
+            resolveInitial = resolve;
+          });
+        }
+        events.push("renew_end");
+        inFlight -= 1;
+        return {
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          lockedBy: "w1",
+          status: "running",
+        };
+      },
+      closePool: async () => {
+        events.push("close_pool");
+      },
+      postMessage: (msg) => {
+        events.push(`msg:${msg.type}`);
+      },
+      closePort: () => {
+        events.push("close_port");
+      },
+    },
+  );
+
+  const startPromise = controller.start();
+  await new Promise((r) => setTimeout(r, 10));
+  // Concurrent tick() while initial renewal is in flight must be skipped
+  await controller.tick();
+  assert.equal(maxInFlight, 1);
+
+  resolveInitial();
+  const started = await startPromise;
+  assert.equal(started, true);
+  await new Promise((r) => setTimeout(r, 35));
+  await controller.shutdown();
+  assert.equal(maxInFlight, 1);
+  assert.ok(events.includes("close_pool"));
+  assert.ok(events.includes("close_port"));
 });

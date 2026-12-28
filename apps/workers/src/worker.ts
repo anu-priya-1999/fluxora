@@ -13,6 +13,7 @@ import {
   failJob,
   getConfiguredPoolUrl,
   getWorkerDatabaseUrl,
+  getWorkerPoolDatabaseUrl,
   JobLeaseLostError,
   localDatabaseRole,
   MAX_LEASE_SECONDS,
@@ -22,9 +23,10 @@ import {
 } from "@fluxora/db";
 import type { Job } from "@fluxora/shared-types";
 
-import { isRetryableJobError } from "./errors.ts";
+import { isRetryableJobError, PermanentJobError } from "./errors.ts";
 import type { JobHandlerRegistry } from "./handlers.ts";
 import type { LeaseHeartbeatWorkerData } from "./lease-heartbeat-worker.ts";
+import { getAllowedJobTypesForPool, type WorkerPool } from "./pools.ts";
 
 export interface WorkerJobStore {
   claimNextJob: typeof claimNextJob;
@@ -37,10 +39,14 @@ export interface WorkerJobStore {
 export interface WorkerOptions {
   workerId: string;
   handlers: JobHandlerRegistry;
+  workerPool?: WorkerPool;
+  allowedJobTypes?: readonly string[];
   pollIntervalMs?: number;
   retryDelaySeconds?: number;
   leaseSeconds?: number;
   leaseRenewalIntervalMs?: number;
+  heartbeatStartupTimeoutMs?: number;
+  waitForHeartbeatReady?: boolean;
   useThreadedLeaseRenewal?: boolean;
   onLeaseLost?: (job: Job, error: Error) => void;
   onLeaseRenewalError?: (job: Job, error: Error) => void;
@@ -65,6 +71,7 @@ function sleep(milliseconds: number): Promise<void> {
 
 export { DEFAULT_LEASE_SECONDS, MAX_LEASE_SECONDS };
 export const MAX_RETRY_DELAY_SECONDS = 300;
+export const DEFAULT_HEARTBEAT_STARTUP_TIMEOUT_MS = 10_000;
 
 export class HeartbeatUnavailableError extends Error {
   constructor(message: string) {
@@ -85,6 +92,7 @@ export function computeRetryDelay(
 }
 
 interface LeaseHeartbeatHandle {
+  waitUntilReady?: () => Promise<void>;
   stop: () => Promise<void>;
   isLeaseLost: () => boolean;
   getLeaseLostError: () => JobLeaseLostError | null;
@@ -98,10 +106,14 @@ const tracer = getTracer("@fluxora/workers");
 export class JobWorker {
   private readonly workerId: string;
   private readonly handlers: JobHandlerRegistry;
+  private readonly workerPool: WorkerPool | undefined;
+  private readonly allowedJobTypes: readonly string[] | undefined;
   private readonly pollIntervalMs: number;
   private readonly retryDelaySeconds: number;
   private readonly leaseSeconds: number;
   private readonly leaseRenewalIntervalMs: number;
+  private readonly heartbeatStartupTimeoutMs: number;
+  private readonly waitForHeartbeatReady: boolean;
   private readonly useThreadedLeaseRenewal: boolean;
   private readonly onLeaseLost: ((job: Job, error: Error) => void) | undefined;
   private readonly onLeaseRenewalError:
@@ -145,14 +157,33 @@ export class JobWorker {
       throw new Error("leaseRenewalIntervalMs must be a positive integer");
     }
 
+    if (
+      options.heartbeatStartupTimeoutMs !== undefined &&
+      (!Number.isInteger(options.heartbeatStartupTimeoutMs) ||
+        options.heartbeatStartupTimeoutMs <= 0)
+    ) {
+      throw new Error("heartbeatStartupTimeoutMs must be a positive integer");
+    }
+
     this.workerId = options.workerId.trim();
     this.handlers = options.handlers;
+    this.workerPool = options.workerPool;
+    this.allowedJobTypes =
+      options.allowedJobTypes ??
+      (options.workerPool !== undefined
+        ? getAllowedJobTypesForPool(options.workerPool)
+        : undefined);
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
     this.retryDelaySeconds = options.retryDelaySeconds ?? 5;
     this.leaseSeconds = options.leaseSeconds ?? DEFAULT_LEASE_SECONDS;
     this.leaseRenewalIntervalMs =
       options.leaseRenewalIntervalMs ??
       Math.max(250, Math.floor((this.leaseSeconds * 1000) / 3));
+    this.heartbeatStartupTimeoutMs =
+      options.heartbeatStartupTimeoutMs ?? DEFAULT_HEARTBEAT_STARTUP_TIMEOUT_MS;
+    this.waitForHeartbeatReady =
+      options.waitForHeartbeatReady ??
+      options.heartbeatThreadFactory === undefined;
     this.useThreadedLeaseRenewal =
       options.useThreadedLeaseRenewal ??
       (options.jobStore === undefined ||
@@ -173,17 +204,23 @@ export class JobWorker {
         : undefined;
   }
 
-  async runOnce(): Promise<boolean> {
+  async runOnce(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted === true) {
+      return false;
+    }
+
     const job = await this.jobStore.claimNextJob(
       this.workerId,
       this.leaseSeconds,
+      undefined,
+      this.allowedJobTypes,
     );
 
     if (job === null) {
       return false;
     }
 
-    await this.executeJob(job);
+    await this.executeJob(job, signal);
 
     return true;
   }
@@ -191,7 +228,7 @@ export class JobWorker {
   async run(signal?: AbortSignal): Promise<void> {
     while (signal?.aborted !== true) {
       try {
-        const processed = await this.runOnce();
+        const processed = await this.runOnce(signal);
 
         if (!processed) {
           await sleep(this.pollIntervalMs);
@@ -231,6 +268,12 @@ export class JobWorker {
       return this.assertNotMigratorUrl(configuredPoolUrl);
     }
 
+    if (this.workerPool !== undefined) {
+      return this.assertNotMigratorUrl(
+        getWorkerPoolDatabaseUrl(this.workerPool),
+      );
+    }
+
     const allowFallback =
       process.env.NODE_ENV === "test" ||
       (process.env.NODE_ENV !== "production" && localDatabaseRole() !== null);
@@ -242,7 +285,10 @@ export class JobWorker {
     );
   }
 
-  private startLeaseHeartbeat(job: Job): LeaseHeartbeatHandle {
+  private startLeaseHeartbeat(
+    job: Job,
+    parentSignal?: AbortSignal,
+  ): LeaseHeartbeatHandle {
     if (this.useThreadedLeaseRenewal) {
       if (this.heartbeatThreadFactory !== undefined) {
         let databaseUrl = "";
@@ -251,11 +297,11 @@ export class JobWorker {
         } catch {
           databaseUrl = "";
         }
-        return this.startThreadedHeartbeat(job, databaseUrl);
+        return this.startThreadedHeartbeat(job, databaseUrl, parentSignal);
       }
 
       const databaseUrl = this.resolveHeartbeatDatabaseUrl();
-      return this.startThreadedHeartbeat(job, databaseUrl);
+      return this.startThreadedHeartbeat(job, databaseUrl, parentSignal);
     }
 
     return this.startInProcessHeartbeat(job);
@@ -264,6 +310,7 @@ export class JobWorker {
   private startThreadedHeartbeat(
     job: Job,
     databaseUrl: string,
+    parentSignal?: AbortSignal,
   ): LeaseHeartbeatHandle {
     const workerData: LeaseHeartbeatWorkerData = {
       jobId: job.id,
@@ -271,7 +318,9 @@ export class JobWorker {
       leaseSeconds: this.leaseSeconds,
       intervalMs: this.leaseRenewalIntervalMs,
       databaseUrl,
-      ...(process.env.FLUXORA_DATABASE_ROLE !== undefined
+      ...(this.workerPool === undefined &&
+      process.env.NODE_ENV !== "production" &&
+      process.env.FLUXORA_DATABASE_ROLE !== undefined
         ? { databaseRole: process.env.FLUXORA_DATABASE_ROLE }
         : {}),
     };
@@ -289,8 +338,30 @@ export class JobWorker {
     let stopRequested = false;
     let stopPromise: Promise<void> | null = null;
     let exited = false;
+    let isReady = !this.waitForHeartbeatReady;
+    let startupTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
     let leaseLostError: JobLeaseLostError | null = null;
     let heartbeatUnavailableError: HeartbeatUnavailableError | null = null;
+
+    let resolveReady!: () => void;
+    const readyPromise = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+
+    const cleanupStartupGuards = (): void => {
+      if (startupTimeoutTimer !== null) {
+        clearTimeout(startupTimeoutTimer);
+        startupTimeoutTimer = null;
+      }
+      if (parentSignal !== undefined) {
+        parentSignal.removeEventListener("abort", onParentAbort);
+      }
+    };
+
+    const settleReady = (): void => {
+      cleanupStartupGuards();
+      resolveReady();
+    };
 
     const recordLeaseLost = (message: string): void => {
       if (leaseLostError !== null) {
@@ -324,20 +395,62 @@ export class JobWorker {
       this.onLeaseRenewalError?.(job, err);
     };
 
+    const onParentAbort = (): void => {
+      if (isReady || stopRequested || exited) {
+        return;
+      }
+      recordHeartbeatUnavailable(
+        "Lease heartbeat startup aborted by worker shutdown",
+      );
+      settleReady();
+    };
+
     const onMessage = (msg: unknown): void => {
       if (typeof msg !== "object" || msg === null) {
+        if (!isReady) {
+          recordHeartbeatUnavailable(
+            "Lease heartbeat thread sent an invalid readiness message",
+          );
+          settleReady();
+        }
         return;
       }
       const event = msg as { type?: string; message?: string };
-      if (event.type === "lease_lost") {
+      if (event.type === "ready") {
+        isReady = true;
+        settleReady();
+      } else if (event.type === "lease_lost") {
+        settleReady();
         recordLeaseLost(event.message ?? "Job lease lost during renewal");
-      } else if (event.type === "renewal_error" && !stopRequested) {
-        const err = new Error(event.message ?? "Job lease renewal error");
-        console.error(
-          `[worker:${this.workerId}] lease renewal error for job ${job.id}:`,
-          err.message,
+      } else if (event.type === "renewal_error") {
+        if (!isReady) {
+          recordHeartbeatUnavailable(
+            event.message ??
+              "Lease heartbeat thread reported renewal error before ready",
+          );
+          settleReady();
+          return;
+        }
+        if (!stopRequested) {
+          const err = new Error(event.message ?? "Job lease renewal error");
+          console.error(
+            `[worker:${this.workerId}] lease renewal error for job ${job.id}:`,
+            err.message,
+          );
+          this.onLeaseRenewalError?.(job, err);
+        }
+      } else if (event.type === "renewed") {
+        if (!isReady) {
+          recordHeartbeatUnavailable(
+            "Lease heartbeat thread sent unexpected renewed message before ready",
+          );
+          settleReady();
+        }
+      } else if (!isReady) {
+        recordHeartbeatUnavailable(
+          `Lease heartbeat thread sent unknown readiness message type "${String(event.type)}"`,
         );
-        this.onLeaseRenewalError?.(job, err);
+        settleReady();
       }
     };
 
@@ -347,6 +460,7 @@ export class JobWorker {
       recordHeartbeatUnavailable(
         `Lease heartbeat thread error: ${err.message}`,
       );
+      settleReady();
     };
 
     let resolveExit!: () => void;
@@ -361,6 +475,7 @@ export class JobWorker {
       recordHeartbeatUnavailable(
         `Lease heartbeat thread exited unexpectedly (code=${code})`,
       );
+      settleReady();
       resolveExit();
     };
 
@@ -368,7 +483,28 @@ export class JobWorker {
     thread.on("error", onError);
     thread.once("exit", onExit);
 
+    if (this.waitForHeartbeatReady) {
+      if (parentSignal?.aborted === true) {
+        onParentAbort();
+      } else {
+        parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+        startupTimeoutTimer = setTimeout(() => {
+          if (isReady || stopRequested || exited) {
+            return;
+          }
+          recordHeartbeatUnavailable(
+            `Lease heartbeat thread failed to become ready within ${this.heartbeatStartupTimeoutMs}ms`,
+          );
+          settleReady();
+        }, this.heartbeatStartupTimeoutMs);
+        startupTimeoutTimer.unref();
+      }
+    }
+
     return {
+      ...(this.waitForHeartbeatReady
+        ? { waitUntilReady: () => readyPromise }
+        : {}),
       signal: abortController.signal,
       isLeaseLost: () => leaseLostError !== null,
       getLeaseLostError: () => leaseLostError,
@@ -376,23 +512,29 @@ export class JobWorker {
       getHeartbeatUnavailableError: () => heartbeatUnavailableError,
       stop: async () => {
         stopRequested = true;
+        cleanupStartupGuards();
         if (stopPromise !== null) {
           return stopPromise;
         }
         stopPromise = (async () => {
           if (!exited) {
-            try {
-              thread.postMessage("stop");
-            } catch {
-              // Thread may have already exited
-            }
-            const timedOut = await Promise.race([
-              exitPromise.then(() => false),
-              sleep(2_000).then(() => true),
-            ]);
-            if (timedOut && !exited) {
+            if (!isReady) {
               await thread.terminate().catch(() => {});
               await exitPromise;
+            } else {
+              try {
+                thread.postMessage("stop");
+              } catch {
+                // Thread may have already exited
+              }
+              const timedOut = await Promise.race([
+                exitPromise.then(() => false),
+                sleep(2_000).then(() => true),
+              ]);
+              if (timedOut && !exited) {
+                await thread.terminate().catch(() => {});
+                await exitPromise;
+              }
             }
           }
           thread.off("message", onMessage);
@@ -491,7 +633,10 @@ export class JobWorker {
     };
   }
 
-  private async executeJob(job: Job): Promise<void> {
+  private async executeJob(
+    job: Job,
+    parentSignal?: AbortSignal,
+  ): Promise<void> {
     const span = tracer.startSpan("fluxora.worker.job.process", {
       attributes: {
         "fluxora.worker.id": this.workerId,
@@ -503,6 +648,18 @@ export class JobWorker {
     });
 
     try {
+      if (
+        this.allowedJobTypes !== undefined &&
+        !this.allowedJobTypes.includes(job.type)
+      ) {
+        const error = new PermanentJobError(
+          `Worker pool${this.workerPool ? ` "${this.workerPool}"` : ""} is not authorized to execute job type "${job.type}"`,
+        );
+        markSpanError(span, error);
+        await this.handleFailure(job, error);
+        return;
+      }
+
       const handler = this.handlers[job.type];
 
       if (handler === undefined) {
@@ -517,8 +674,25 @@ export class JobWorker {
         return;
       }
 
-      const heartbeat = this.startLeaseHeartbeat(job);
+      const heartbeat = this.startLeaseHeartbeat(job, parentSignal);
       try {
+        if (heartbeat.waitUntilReady !== undefined) {
+          await heartbeat.waitUntilReady();
+        }
+        if (heartbeat.isHeartbeatUnavailable()) {
+          throw (
+            heartbeat.getHeartbeatUnavailableError() ??
+            new HeartbeatUnavailableError(
+              "Lease heartbeat failed to start before execution",
+            )
+          );
+        }
+        if (heartbeat.isLeaseLost()) {
+          throw (
+            heartbeat.getLeaseLostError() ??
+            new JobLeaseLostError("Job lease lost before execution")
+          );
+        }
         await handler(job, { signal: heartbeat.signal });
       } catch (error) {
         await heartbeat.stop();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Worker } from "node:worker_threads";
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, it } from "vitest";
 
 import {
   claimNextJob,
@@ -10,81 +10,113 @@ import {
   createOrganization,
   createPool,
   enqueueJob,
+  failJob,
   getJobById,
   getPool,
   loadRootEnvFile,
   MAX_LEASE_SECONDS,
   renewJobLease,
+  retryFailedJob,
 } from "@fluxora/db";
 
 import {
-  prepareBenchDatabase,
-  resolveBenchWorkerDatabaseUrl,
-} from "./benchmarks/bench-db.ts";
+  setupIsolatedTestDatabase,
+  type IsolatedTestDatabaseResult,
+} from "@fluxora/db/testing";
 import { JobWorker } from "./worker.ts";
 
 loadRootEnvFile();
 
+const rawIngestWorkerUrl = process.env.WORKER_INGEST_DATABASE_URL?.trim();
+const hasWorkerIngestUrl =
+  typeof rawIngestWorkerUrl === "string" && rawIngestWorkerUrl.length > 0;
+
 const hasDbEnv =
-  (typeof process.env.FLUXORA_BENCH_DATABASE_URL === "string" &&
-    process.env.FLUXORA_BENCH_DATABASE_URL.trim().length > 0) ||
-  (typeof process.env.DATABASE_URL === "string" &&
-    process.env.DATABASE_URL.trim().length > 0);
+  typeof process.env.MIGRATOR_DATABASE_URL === "string" &&
+  process.env.MIGRATOR_DATABASE_URL.trim().length > 0 &&
+  hasWorkerIngestUrl;
 
 const describeIfDb = hasDbEnv ? describe : describe.skip;
 
 describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
   const originalDatabaseUrl = process.env.DATABASE_URL;
   const originalDatabaseRole = process.env.FLUXORA_DATABASE_ROLE;
+  const originalWorkerPool = process.env.FLUXORA_WORKER_POOL;
+  const testJobType = "telemetry.enrich";
+  let dbSetup: IsolatedTestDatabaseResult | undefined;
   let orgId = "";
   let migratorPool: ReturnType<typeof createPool>;
   let workerBenchUrl = "";
 
   async function asProducer<T>(fn: (producerPool: ReturnType<typeof createPool>) => Promise<T>): Promise<T> {
-    return fn(migratorPool);
+    const prevRole = process.env.FLUXORA_DATABASE_ROLE;
+    delete process.env.FLUXORA_DATABASE_ROLE;
+    try {
+      return await fn(migratorPool);
+    } finally {
+      if (prevRole !== undefined) {
+        process.env.FLUXORA_DATABASE_ROLE = prevRole;
+      }
+    }
   }
 
   beforeAll(async () => {
-    const verified = await prepareBenchDatabase();
-    assert.notEqual(verified.currentDatabase.toLowerCase(), "fluxora_dev");
-    assert.ok(verified.migratorBenchUrl, "migratorBenchUrl must be resolved for test provisioning");
+    dbSetup = await setupIsolatedTestDatabase({
+      requiredWorkerPools: ["ingest"],
+    });
+    assert.equal(
+      dbSetup.identityVerification.workers.ingest?.sessionUser,
+      "fluxora_worker_ingest",
+    );
+    assert.equal(
+      dbSetup.identityVerification.workers.ingest?.currentDatabase,
+      dbSetup.dbName,
+    );
 
-    migratorPool = createPool(verified.migratorBenchUrl);
-    workerBenchUrl = resolveBenchWorkerDatabaseUrl(verified.dbName, process.env);
+    migratorPool = dbSetup.migratorPool;
+    workerBenchUrl = dbSetup.workerPoolUrls.ingest!;
 
     await closePool();
+    delete process.env.FLUXORA_WORKER_POOL;
     delete process.env.FLUXORA_DATABASE_ROLE;
+    process.env.DATABASE_URL = workerBenchUrl;
     configurePool(workerBenchUrl);
 
-    // Clean up any leftover test jobs from prior runs in the disposable bench DB
-    await migratorPool.query(
-      `DELETE FROM jobs WHERE type = 'test.echo' OR organization_id IN (SELECT id FROM organizations WHERE name LIKE 'bench-lease-test-%')`,
-    );
     const org = await createOrganization(migratorPool, {
-      name: `bench-lease-test-${Date.now()}`,
+      name: `isolated-lease-test-${Date.now()}`,
     });
     orgId = org.id;
+  }, 120_000);
+
+  afterEach(async () => {
+    if (orgId && migratorPool) {
+      await migratorPool
+        .query(`DELETE FROM jobs WHERE organization_id = $1::uuid`, [orgId])
+        .catch(() => {});
+    }
   });
 
   afterAll(async () => {
-    if (migratorPool) {
-      if (orgId) {
-        await migratorPool
-          .query(`DELETE FROM jobs WHERE organization_id = $1::uuid`, [orgId])
-          .catch(() => {});
+    try {
+      if (originalDatabaseUrl === undefined) {
+        delete process.env.DATABASE_URL;
+      } else {
+        process.env.DATABASE_URL = originalDatabaseUrl;
       }
-      await migratorPool.end().catch(() => {});
-    }
-    await closePool().catch(() => {});
-    if (originalDatabaseUrl === undefined) {
-      delete process.env.DATABASE_URL;
-    } else {
-      process.env.DATABASE_URL = originalDatabaseUrl;
-    }
-    if (originalDatabaseRole === undefined) {
-      delete process.env.FLUXORA_DATABASE_ROLE;
-    } else {
-      process.env.FLUXORA_DATABASE_ROLE = originalDatabaseRole;
+      if (originalDatabaseRole === undefined) {
+        delete process.env.FLUXORA_DATABASE_ROLE;
+      } else {
+        process.env.FLUXORA_DATABASE_ROLE = originalDatabaseRole;
+      }
+      if (originalWorkerPool === undefined) {
+        delete process.env.FLUXORA_WORKER_POOL;
+      } else {
+        process.env.FLUXORA_WORKER_POOL = originalWorkerPool;
+      }
+    } finally {
+      if (dbSetup) {
+        await dbSetup.teardown();
+      }
     }
   });
 
@@ -93,7 +125,7 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       enqueueJob(
         {
           organizationId: orgId,
-          type: "test.echo",
+          type: testJobType,
           payload: { test: "within-lease" },
           idempotencyKey: `within-lease-${Date.now()}-${Math.random()}`,
         },
@@ -103,10 +135,11 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
 
     const worker = new JobWorker({
       workerId: `lease-int-fast-${Date.now()}`,
+      allowedJobTypes: [testJobType],
       leaseSeconds: 10,
       leaseRenewalIntervalMs: 5_000,
       handlers: {
-        "test.echo": async (claimedJob) => {
+        [testJobType]: async (claimedJob) => {
           assert.equal(claimedJob.id, job.id);
         },
       },
@@ -127,7 +160,7 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       enqueueJob(
         {
           organizationId: orgId,
-          type: "test.echo",
+          type: testJobType,
           payload: { test: "cpu-blocked-renewal" },
           idempotencyKey: `cpu-block-${Date.now()}-${Math.random()}`,
         },
@@ -140,17 +173,18 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
 
     const worker = new JobWorker({
       workerId: `lease-int-cpu-${Date.now()}`,
-      leaseSeconds: 4,
+      allowedJobTypes: [testJobType],
+      leaseSeconds: 10,
       leaseRenewalIntervalMs: 500,
       onLeaseLost: (_j, err) => leaseLostErrors.push(err),
       onLeaseRenewalError: (_j, err) => renewalErrors.push(err),
       handlers: {
-        "test.echo": async (claimedJob) => {
+        [testJobType]: async (claimedJob) => {
           assert.equal(claimedJob.id, job.id);
-          // Synchronously block the main Node.js event loop for 5.5 seconds (> 4s lease).
+          // Synchronously block the main Node.js event loop for 11.5 seconds (> 10s lease).
           // An in-process setInterval would starve completely here; only the worker_threads
           // heartbeat can renew the PostgreSQL lease.
-          const blockUntil = performance.now() + 5_500;
+          const blockUntil = performance.now() + 11_500;
           while (performance.now() < blockUntil) {
             // intentional synchronous CPU busy-wait
           }
@@ -164,8 +198,14 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
     assert.equal(renewalErrors.length, 0);
 
     // Competing worker must not find an expired/stealable job
-    const competingClaim = await claimNextJob(`competing-${Date.now()}`, 10, pool);
-    assert.equal(competingClaim, null);
+    const competingClaim = await claimNextJob(`competing-${Date.now()}`, 10, pool, [testJobType]);
+    try {
+      assert.equal(competingClaim, null);
+    } finally {
+      if (competingClaim !== null && competingClaim.lockedBy !== null) {
+        await completeJob(competingClaim.id, competingClaim.lockedBy, pool).catch(() => {});
+      }
+    }
 
     const updated = await asProducer((producerPool) => getJobById(orgId, job.id, producerPool));
     assert.equal(updated?.status, "completed");
@@ -180,7 +220,7 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       enqueueJob(
         {
           organizationId: orgId,
-          type: "test.echo",
+          type: testJobType,
           payload: { test: "lost-ownership" },
           idempotencyKey: `lost-own-${Date.now()}-${Math.random()}`,
         },
@@ -191,13 +231,14 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
     let competingJobId: string | null = null;
     const worker = new JobWorker({
       workerId: `lease-int-expired-${Date.now()}`,
+      allowedJobTypes: [testJobType],
       leaseSeconds: 1,
       leaseRenewalIntervalMs: 60_000,
       useThreadedLeaseRenewal: false,
       handlers: {
-        "test.echo": async () => {
+        [testJobType]: async () => {
           await new Promise((r) => setTimeout(r, 2_000));
-          const reclaimed = await claimNextJob(`reclaimer-${Date.now()}`, 10, pool);
+          const reclaimed = await claimNextJob(`reclaimer-${Date.now()}`, 10, pool, [testJobType]);
           competingJobId = reclaimed?.id ?? null;
         },
       },
@@ -223,7 +264,7 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       enqueueJob(
         {
           organizationId: orgId,
-          type: "test.echo",
+          type: testJobType,
           payload: { test: "thread-lease-lost-exit" },
           idempotencyKey: `thread-lost-${Date.now()}-${Math.random()}`,
         },
@@ -232,13 +273,13 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
     );
 
     const workerId = `lease-thread-owner-${Date.now()}`;
-    const claimed = await claimNextJob(workerId, 1, pool);
+    const claimed = await claimNextJob(workerId, 1, pool, [testJobType]);
     assert.equal(claimed?.id, job.id);
 
     // Wait for lease to expire and reclaim with another worker so renewJobLease throws JobLeaseLostError
     await new Promise((r) => setTimeout(r, 1_300));
     const reclaimerId = `lease-thread-reclaimer-${Date.now()}`;
-    const reclaimed = await claimNextJob(reclaimerId, 10, pool);
+    const reclaimed = await claimNextJob(reclaimerId, 10, pool, [testJobType]);
     assert.equal(reclaimed?.id, job.id);
 
     const thread = new Worker(
@@ -270,7 +311,7 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error("Heartbeat thread deadlocked after JobLeaseLostError")),
-          5_000,
+          20_000,
         ),
       ),
     ]);
@@ -290,7 +331,7 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       enqueueJob(
         {
           organizationId: orgId,
-          type: "test.echo",
+          type: testJobType,
           payload: { test: "cooperative-abort" },
           idempotencyKey: `coop-abort-${Date.now()}-${Math.random()}`,
         },
@@ -305,20 +346,21 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
 
     const worker = new JobWorker({
       workerId: `lease-int-coop-${Date.now()}`,
-      leaseSeconds: 1,
-      leaseRenewalIntervalMs: 1_500,
+      allowedJobTypes: [testJobType],
+      leaseSeconds: 5,
+      leaseRenewalIntervalMs: 6_000,
       useThreadedLeaseRenewal: true,
       onLeaseLost: (_j, err) => lostErrors.push(err),
       handlers: {
-        "test.echo": async (_claimedJob, context) => {
-          // Wait for 1s lease to expire before first 1.5s renewal tick, then reclaim
-          await new Promise((r) => setTimeout(r, 1_250));
+        [testJobType]: async (_claimedJob, context) => {
+          // Wait for 5s lease to expire before first 6s renewal tick, then reclaim
+          await new Promise((r) => setTimeout(r, 5_250));
           reclaimerId = `coop-reclaimer-${Date.now()}`;
-          const reclaimed = await claimNextJob(reclaimerId, 10, pool);
+          const reclaimed = await claimNextJob(reclaimerId, 10, pool, [testJobType]);
           assert.equal(reclaimed?.id, job.id);
 
-          // Wait for the 1.5s threaded renewal tick to hit PostgreSQL and receive lease_lost
-          const deadline = Date.now() + 8_000;
+          // Wait for the 6s threaded renewal tick to hit PostgreSQL and receive lease_lost
+          const deadline = Date.now() + 20_000;
           while (!context?.signal.aborted && Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 50));
           }
@@ -368,7 +410,7 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
     for (const invalidSql of [0, -1, MAX_LEASE_SECONDS + 1]) {
       await assert.rejects(
         () =>
-          pool.query(`SELECT * FROM public.fluxora_claim_next_job($1, $2)`, [
+          migratorPool.query(`SELECT * FROM public.fluxora_claim_next_job($1, $2)`, [
             workerId,
             invalidSql,
           ]),
@@ -389,7 +431,7 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       enqueueJob(
         {
           organizationId: orgId,
-          type: "test.echo",
+          type: testJobType,
           payload: { test: "lease-bounds" },
           idempotencyKey: `lease-bounds-${Date.now()}-${Math.random()}`,
         },
@@ -397,12 +439,222 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       ),
     );
 
-    const claimed = await claimNextJob(workerId, 300, pool);
+    const claimed = await claimNextJob(workerId, 300, pool, [testJobType]);
     assert.equal(claimed?.id, job.id);
 
     const renewed = await renewJobLease(job.id, workerId, MAX_LEASE_SECONDS, pool);
     assert.equal(renewed.id, job.id);
 
     await completeJob(job.id, workerId, pool);
+  });
+
+  it("performs immediate PostgreSQL lease renewal before ready and before handler execution", async () => {
+    const pool = getPool();
+    const job = await asProducer((producerPool) =>
+      enqueueJob(
+        {
+          organizationId: orgId,
+          type: testJobType,
+          payload: { test: "initial-renewal-before-ready" },
+          idempotencyKey: `init-renew-${Date.now()}-${Math.random()}`,
+        },
+        producerPool,
+      ),
+    );
+
+    let claimedLeaseExpiresAt: Date | null = null;
+    let observedLeaseExpiresAtInHandler: Date | null = null;
+
+    const worker = new JobWorker({
+      workerId: `lease-init-ready-${Date.now()}`,
+      allowedJobTypes: [testJobType],
+      leaseSeconds: 20,
+      leaseRenewalIntervalMs: 60_000,
+      useThreadedLeaseRenewal: true,
+      waitForHeartbeatReady: true,
+      databaseUrl: workerBenchUrl,
+      jobStore: {
+        async claimNextJob(wId, leaseSec, clientOrPool, allowedTypes) {
+          const claimed = await claimNextJob(wId, leaseSec, clientOrPool ?? pool, allowedTypes);
+          if (claimed) {
+            claimedLeaseExpiresAt = claimed.leaseExpiresAt;
+            // Small delay so PostgreSQL now() advances measurably before initial renewal
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          return claimed;
+        },
+        completeJob,
+        failJob,
+        retryFailedJob,
+      },
+      handlers: {
+        [testJobType]: async (claimedJob) => {
+          assert.equal(claimedJob.id, job.id);
+          const current = await asProducer((producerPool) =>
+            getJobById(orgId, claimedJob.id, producerPool),
+          );
+          observedLeaseExpiresAtInHandler = current?.leaseExpiresAt ?? null;
+        },
+      },
+    });
+
+    const processed = await worker.runOnce();
+    assert.equal(processed, true);
+    const claimedExpiry = claimedLeaseExpiresAt as Date | null;
+    const observedExpiry = observedLeaseExpiresAtInHandler as Date | null;
+    assert.ok(claimedExpiry !== null);
+    assert.ok(observedExpiry !== null);
+    assert.ok(
+      observedExpiry.getTime() > claimedExpiry.getTime(),
+      "initial PostgreSQL lease renewal must extend lease_expires_at before handler starts",
+    );
+  });
+
+  it("prevents handler execution and retries when PostgreSQL is unreachable during initial heartbeat", async () => {
+    const job = await asProducer((producerPool) =>
+      enqueueJob(
+        {
+          organizationId: orgId,
+          type: testJobType,
+          payload: { test: "init-db-unreachable" },
+          idempotencyKey: `init-db-err-${Date.now()}-${Math.random()}`,
+        },
+        producerPool,
+      ),
+    );
+
+    let handlerCalled = false;
+    const renewalErrors: Error[] = [];
+
+    const worker = new JobWorker({
+      workerId: `lease-init-db-err-${Date.now()}`,
+      allowedJobTypes: [testJobType],
+      leaseSeconds: 10,
+      leaseRenewalIntervalMs: 5_000,
+      heartbeatStartupTimeoutMs: 5_000,
+      useThreadedLeaseRenewal: true,
+      waitForHeartbeatReady: true,
+      databaseUrl:
+        "postgresql://fluxora_worker_ingest:wrong@127.0.0.1:1/nonexistent?connect_timeout=1",
+      onLeaseRenewalError: (_j, err) => renewalErrors.push(err),
+      handlers: {
+        [testJobType]: async () => {
+          handlerCalled = true;
+        },
+      },
+    });
+
+    const processed = await worker.runOnce();
+    assert.equal(processed, true);
+    assert.equal(handlerCalled, false, "handler must not execute when PostgreSQL is unreachable");
+    assert.equal(renewalErrors.length, 1);
+
+    const updated = await asProducer((producerPool) => getJobById(orgId, job.id, producerPool));
+    assert.equal(updated?.status, "pending");
+  });
+
+  it("prevents handler execution and retries when PostgreSQL authentication fails during initial heartbeat", async () => {
+    const job = await asProducer((producerPool) =>
+      enqueueJob(
+        {
+          organizationId: orgId,
+          type: testJobType,
+          payload: { test: "init-auth-fail" },
+          idempotencyKey: `init-auth-err-${Date.now()}-${Math.random()}`,
+        },
+        producerPool,
+      ),
+    );
+
+    const badAuthUrl = new URL(workerBenchUrl);
+    badAuthUrl.password = "invalid-test-password-for-auth-failure";
+
+    let handlerCalled = false;
+    const renewalErrors: Error[] = [];
+
+    const worker = new JobWorker({
+      workerId: `lease-init-auth-err-${Date.now()}`,
+      allowedJobTypes: [testJobType],
+      leaseSeconds: 10,
+      leaseRenewalIntervalMs: 5_000,
+      heartbeatStartupTimeoutMs: 5_000,
+      useThreadedLeaseRenewal: true,
+      waitForHeartbeatReady: true,
+      databaseUrl: badAuthUrl.toString(),
+      onLeaseRenewalError: (_j, err) => renewalErrors.push(err),
+      handlers: {
+        [testJobType]: async () => {
+          handlerCalled = true;
+        },
+      },
+    });
+
+    const processed = await worker.runOnce();
+    assert.equal(processed, true);
+    assert.equal(handlerCalled, false, "handler must not execute on authentication failure");
+    assert.equal(renewalErrors.length, 1);
+
+    const updated = await asProducer((producerPool) => getJobById(orgId, job.id, producerPool));
+    assert.equal(updated?.status, "pending");
+  });
+
+  it("prevents handler execution when lease is lost before initial heartbeat renewal", async () => {
+    const pool = getPool();
+    const job = await asProducer((producerPool) =>
+      enqueueJob(
+        {
+          organizationId: orgId,
+          type: testJobType,
+          payload: { test: "init-lease-lost" },
+          idempotencyKey: `init-lost-${Date.now()}-${Math.random()}`,
+        },
+        producerPool,
+      ),
+    );
+
+    let handlerCalled = false;
+    const reclaimerId = `init-reclaimer-${Date.now()}`;
+    const lostErrors: Error[] = [];
+
+    const worker = new JobWorker({
+      workerId: `lease-init-lost-${Date.now()}`,
+      allowedJobTypes: [testJobType],
+      leaseSeconds: 1,
+      leaseRenewalIntervalMs: 60_000,
+      useThreadedLeaseRenewal: true,
+      waitForHeartbeatReady: true,
+      databaseUrl: workerBenchUrl,
+      onLeaseLost: (_j, err) => lostErrors.push(err),
+      jobStore: {
+        async claimNextJob(wId, leaseSec, clientOrPool, allowedTypes) {
+          const claimed = await claimNextJob(wId, leaseSec, clientOrPool ?? pool, allowedTypes);
+          if (claimed) {
+            await new Promise((r) => setTimeout(r, 1_250));
+            const reclaimed = await claimNextJob(reclaimerId, 10, pool, [testJobType]);
+            assert.equal(reclaimed?.id, claimed.id);
+          }
+          return claimed;
+        },
+        completeJob,
+        failJob,
+        retryFailedJob,
+      },
+      handlers: {
+        [testJobType]: async () => {
+          handlerCalled = true;
+        },
+      },
+    });
+
+    const processed = await worker.runOnce();
+    assert.equal(processed, true);
+    assert.equal(handlerCalled, false, "handler must not execute after pre-ready lease loss");
+    assert.equal(lostErrors.length, 1);
+
+    const midState = await asProducer((producerPool) => getJobById(orgId, job.id, producerPool));
+    assert.equal(midState?.status, "running");
+    assert.equal(midState?.lockedBy, reclaimerId);
+
+    await completeJob(job.id, reclaimerId, pool);
   });
 });

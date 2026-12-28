@@ -4,30 +4,40 @@ import {
   closePool,
   configurePool,
   getPool,
-  getWorkerDatabaseUrl,
+  getWorkerPoolDatabaseUrl,
+  verifyWorkerDatabaseIdentity,
 } from "@fluxora/db";
 
 import { loadRootEnv } from "./env.ts";
 import { createDefaultJobHandlers } from "./handlers.ts";
+import { loadWorkerPool } from "./pools.ts";
 import { createWorkerShutdownHandler } from "./shutdown.ts";
 import { JobWorker } from "./worker.ts";
 
 loadRootEnv();
 
-const workerDatabaseUrl = getWorkerDatabaseUrl();
+const workerPool = loadWorkerPool();
+if (process.env.FLUXORA_DATABASE_ROLE?.trim()) {
+  throw new Error(
+    `Security violation: FLUXORA_DATABASE_ROLE cannot be set for worker pool "${workerPool}".`,
+  );
+}
+
+const workerDatabaseUrl = getWorkerPoolDatabaseUrl(workerPool);
 configurePool(workerDatabaseUrl);
 
 const workerId =
   process.env.FLUXORA_WORKER_ID?.trim() ||
-  `fluxora-worker-${process.pid}`;
+  `fluxora-worker-${workerPool}-${process.pid}`;
 
 const worker = new JobWorker({
   workerId,
-  handlers: createDefaultJobHandlers(),
+  workerPool,
+  handlers: createDefaultJobHandlers({ pool: workerPool }),
   databaseUrl: workerDatabaseUrl,
 });
 
-await getPool().query("SELECT 1");
+await verifyWorkerDatabaseIdentity(getPool(), workerPool);
 
 const shutdown = new AbortController();
 

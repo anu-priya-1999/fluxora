@@ -1,3 +1,5 @@
+import type pg from "pg";
+
 const DATABASE_URL_ENV = "DATABASE_URL";
 const WORKER_DATABASE_URL_ENV = "WORKER_DATABASE_URL";
 const MIGRATOR_DATABASE_URL_ENV = "MIGRATOR_DATABASE_URL";
@@ -5,6 +7,38 @@ const READ_REPLICA_DATABASE_URL_ENV = "READ_REPLICA_DATABASE_URL";
 const READ_REPLICA_MAX_POOL_SIZE_ENV = "READ_REPLICA_MAX_POOL_SIZE";
 const READ_REPLICA_CONNECTION_TIMEOUT_MS_ENV = "READ_REPLICA_CONNECTION_TIMEOUT_MS";
 const READ_REPLICA_IDLE_TIMEOUT_MS_ENV = "READ_REPLICA_IDLE_TIMEOUT_MS";
+
+export const WORKER_POOL_NAMES = [
+  "ingest",
+  "analysis",
+  "impact",
+  "simulation",
+  "ai",
+] as const;
+
+export type WorkerPoolName = (typeof WORKER_POOL_NAMES)[number];
+
+export const WORKER_POOL_DATABASE_URL_ENV: Readonly<Record<WorkerPoolName, string>> = {
+  ingest: "WORKER_INGEST_DATABASE_URL",
+  analysis: "WORKER_ANALYSIS_DATABASE_URL",
+  impact: "WORKER_IMPACT_DATABASE_URL",
+  simulation: "WORKER_SIMULATION_DATABASE_URL",
+  ai: "WORKER_AI_DATABASE_URL",
+};
+
+export const WORKER_POOL_DATABASE_ROLES: Readonly<Record<WorkerPoolName, string>> = {
+  ingest: "fluxora_worker_ingest",
+  analysis: "fluxora_worker_analysis",
+  impact: "fluxora_worker_impact",
+  simulation: "fluxora_worker_simulation",
+  ai: "fluxora_worker_ai",
+};
+
+export const LEGACY_SHARED_WORKER_ROLE = "fluxora_worker" as const;
+
+export interface WorkerPoolDatabaseUrlOptions extends DatabaseUrlFallbackOptions {
+  readonly allowWorkerDatabaseUrlFallback?: boolean;
+}
 
 export const DEFAULT_READ_REPLICA_MAX_POOL_SIZE = 10;
 export const MIN_READ_REPLICA_MAX_POOL_SIZE = 1;
@@ -74,6 +108,189 @@ export function getWorkerDatabaseUrl(
   throw new Error(
     `${WORKER_DATABASE_URL_ENV} is not set. Configure ${WORKER_DATABASE_URL_ENV} with fluxora_worker credentials.`,
   );
+}
+
+export function getExpectedWorkerDatabaseRole(pool: WorkerPoolName): string {
+  if (!(WORKER_POOL_NAMES as readonly string[]).includes(pool)) {
+    throw new Error(
+      `Invalid worker pool "${String(pool)}"; expected one of: ${WORKER_POOL_NAMES.join(", ")}.`,
+    );
+  }
+  return WORKER_POOL_DATABASE_ROLES[pool];
+}
+
+export function getWorkerPoolDatabaseUrl(
+  pool: WorkerPoolName,
+  options?: WorkerPoolDatabaseUrlOptions,
+): string {
+  if (!(WORKER_POOL_NAMES as readonly string[]).includes(pool)) {
+    throw new Error(
+      `Invalid worker pool "${String(pool)}"; expected one of: ${WORKER_POOL_NAMES.join(", ")}.`,
+    );
+  }
+
+  const envName = WORKER_POOL_DATABASE_URL_ENV[pool];
+  const expectedRole = WORKER_POOL_DATABASE_ROLES[pool];
+  const url = process.env[envName];
+  if (url !== undefined && url.trim().length > 0) {
+    return validatePostgresUrl(url, envName);
+  }
+
+  const isProduction = process.env.NODE_ENV === "production";
+  if (!isProduction && options?.allowWorkerDatabaseUrlFallback === true) {
+    const legacyWorkerUrl = process.env[WORKER_DATABASE_URL_ENV];
+    if (legacyWorkerUrl !== undefined && legacyWorkerUrl.trim().length > 0) {
+      return validatePostgresUrl(legacyWorkerUrl, WORKER_DATABASE_URL_ENV);
+    }
+    if (options.allowDatabaseUrlFallback === true) {
+      const devUrl = process.env[DATABASE_URL_ENV];
+      if (devUrl !== undefined && devUrl.trim().length > 0) {
+        return validatePostgresUrl(devUrl, DATABASE_URL_ENV);
+      }
+    }
+  }
+
+  throw new Error(
+    `${envName} is not set. Configure ${envName} with ${expectedRole} credentials.`,
+  );
+}
+
+export interface VerifiedWorkerDatabaseIdentity {
+  readonly sessionUser: string;
+  readonly currentUser: string;
+  readonly expectedRole: string;
+}
+
+/**
+ * Verifies the authenticated PostgreSQL session identity for a worker pool at startup.
+ * Fails closed if the session is not authenticated as the exact pool role
+ * (`session_user` and `current_user`), lacks `LOGIN` or `NOINHERIT`, uses the former
+ * shared `fluxora_worker` role, has membership in `fluxora_queue` or any other pool
+ * role, or has elevated privileges (`SUPERUSER`, `BYPASSRLS`).
+ */
+export async function verifyWorkerDatabaseIdentity(
+  queryable: Pick<pg.Pool, "query">,
+  pool: WorkerPoolName,
+  options?: { readonly requireExactRole?: boolean },
+): Promise<VerifiedWorkerDatabaseIdentity> {
+  const expectedRole = getExpectedWorkerDatabaseRole(pool);
+  const requireExactRole = options?.requireExactRole ?? true;
+  const otherPoolRoles = WORKER_POOL_NAMES.filter((name) => name !== pool).map(
+    (name) => WORKER_POOL_DATABASE_ROLES[name],
+  );
+
+  const result = await queryable.query<{
+    session_user: string;
+    current_user: string;
+    can_login: boolean;
+    has_inherit: boolean;
+    has_queue_membership: boolean;
+    has_legacy_worker_membership: boolean;
+    other_pool_memberships: string[];
+    is_superuser: boolean;
+    bypasses_rls: boolean;
+  }>(
+    `
+    SELECT
+      session_user::text AS session_user,
+      current_user::text AS current_user,
+      r.rolcanlogin AS can_login,
+      r.rolinherit AS has_inherit,
+      CASE
+        WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'fluxora_queue')
+          THEN pg_catalog.pg_has_role(session_user, 'fluxora_queue', 'MEMBER')
+        ELSE false
+      END AS has_queue_membership,
+      CASE
+        WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'fluxora_worker')
+          THEN pg_catalog.pg_has_role(session_user, 'fluxora_worker', 'MEMBER')
+        ELSE false
+      END AS has_legacy_worker_membership,
+      COALESCE(
+        ARRAY(
+          SELECT other_role
+          FROM unnest($1::text[]) AS other_role
+          WHERE EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = other_role
+          )
+          AND other_role <> session_user::text
+          AND pg_catalog.pg_has_role(session_user, other_role, 'MEMBER')
+        ),
+        ARRAY[]::text[]
+      ) AS other_pool_memberships,
+      r.rolsuper AS is_superuser,
+      r.rolbypassrls AS bypasses_rls
+    FROM pg_catalog.pg_roles AS r
+    WHERE r.rolname = session_user
+  `,
+    [otherPoolRoles],
+  );
+
+  const row = result.rows[0];
+  if (row === undefined) {
+    throw new Error(
+      `Failed to verify PostgreSQL session identity for worker pool "${pool}".`,
+    );
+  }
+
+  if (row.is_superuser || row.bypasses_rls) {
+    throw new Error(
+      `Security violation: worker pool "${pool}" authenticated as privileged role "${row.session_user}" (SUPERUSER or BYPASSRLS).`,
+    );
+  }
+
+  if (row.has_queue_membership) {
+    throw new Error(
+      `Security violation: worker pool "${pool}" role "${row.session_user}" must not be a member of fluxora_queue.`,
+    );
+  }
+
+  if (requireExactRole) {
+    if (
+      row.session_user === LEGACY_SHARED_WORKER_ROLE ||
+      row.has_legacy_worker_membership
+    ) {
+      throw new Error(
+        `Security violation: worker pool "${pool}" cannot use shared legacy role "${LEGACY_SHARED_WORKER_ROLE}"; expected "${expectedRole}".`,
+      );
+    }
+
+    if (row.session_user !== expectedRole) {
+      throw new Error(
+        `Security violation: worker pool "${pool}" authenticated as "${row.session_user}" instead of expected "${expectedRole}".`,
+      );
+    }
+
+    if (row.current_user !== expectedRole) {
+      throw new Error(
+        `Security violation: worker pool "${pool}" effective role "${row.current_user}" does not match expected "${expectedRole}".`,
+      );
+    }
+
+    if (!row.can_login) {
+      throw new Error(
+        `Security violation: worker pool "${pool}" role "${expectedRole}" must have LOGIN enabled.`,
+      );
+    }
+
+    if (row.has_inherit) {
+      throw new Error(
+        `Security violation: worker pool "${pool}" role "${expectedRole}" must have NOINHERIT.`,
+      );
+    }
+  }
+
+  if (row.other_pool_memberships.length > 0) {
+    throw new Error(
+      `Security violation: worker pool "${pool}" role "${row.session_user}" has forbidden cross-pool membership in: ${row.other_pool_memberships.join(", ")}.`,
+    );
+  }
+
+  return {
+    sessionUser: row.session_user,
+    currentUser: row.current_user,
+    expectedRole,
+  };
 }
 
 export function getMigratorDatabaseUrl(

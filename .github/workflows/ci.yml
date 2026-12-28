@@ -20,7 +20,11 @@ jobs:
 
     env:
       DATABASE_URL: postgresql://fluxora_app:fluxora_app_ci_password@localhost:5432/fluxora_ci
-      WORKER_DATABASE_URL: postgresql://fluxora_worker:fluxora_worker_ci_password@localhost:5432/fluxora_ci
+      WORKER_INGEST_DATABASE_URL: postgresql://fluxora_worker_ingest:fluxora_worker_ingest_ci_password@localhost:5432/fluxora_ci
+      WORKER_ANALYSIS_DATABASE_URL: postgresql://fluxora_worker_analysis:fluxora_worker_analysis_ci_password@localhost:5432/fluxora_ci
+      WORKER_IMPACT_DATABASE_URL: postgresql://fluxora_worker_impact:fluxora_worker_impact_ci_password@localhost:5432/fluxora_ci
+      WORKER_SIMULATION_DATABASE_URL: postgresql://fluxora_worker_simulation:fluxora_worker_simulation_ci_password@localhost:5432/fluxora_ci
+      WORKER_AI_DATABASE_URL: postgresql://fluxora_worker_ai:fluxora_worker_ai_ci_password@localhost:5432/fluxora_ci
       FLUXORA_QUEUE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fluxora_queue_ci
       FLUXORA_CLUSTER_LOCK_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       MIGRATOR_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fluxora_ci
@@ -76,6 +80,26 @@ jobs:
           CREATE ROLE fluxora_read_replica
             LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION
             PASSWORD 'fluxora_read_replica_ci_password';
+
+          CREATE ROLE fluxora_worker_ingest
+            LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS
+            PASSWORD 'fluxora_worker_ingest_ci_password';
+
+          CREATE ROLE fluxora_worker_analysis
+            LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS
+            PASSWORD 'fluxora_worker_analysis_ci_password';
+
+          CREATE ROLE fluxora_worker_impact
+            LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS
+            PASSWORD 'fluxora_worker_impact_ci_password';
+
+          CREATE ROLE fluxora_worker_simulation
+            LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS
+            PASSWORD 'fluxora_worker_simulation_ci_password';
+
+          CREATE ROLE fluxora_worker_ai
+            LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS
+            PASSWORD 'fluxora_worker_ai_ci_password';
           SQL
 
       - name: Migrate database
@@ -93,6 +117,9 @@ jobs:
 
       - name: Typecheck
         run: pnpm typecheck
+
+      - name: Build analysis sandbox image
+        run: docker build --target analysis-sandbox -t fluxora-analysis-sandbox:step81 -f apps/workers/Dockerfile .
 
       - name: Test
         run: pnpm test
