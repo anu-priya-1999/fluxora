@@ -1,5 +1,13 @@
 import { readFileSync } from "node:fs";
 
+import {
+  EnvSecretsProvider,
+  SecretsAccessDeniedError,
+  SecretsBootstrapError,
+  resolveRequiredSecret,
+  type SecretsClient,
+} from "@fluxora/infrastructure";
+
 export interface GithubAppConfig {
   appId: string;
   privateKeyPem: string;
@@ -7,18 +15,151 @@ export interface GithubAppConfig {
   webhookSecret?: string;
 }
 
+export interface LoadGithubAppConfigFromSecretsOptions {
+  readonly secretsClient?: SecretsClient | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+}
+
 /**
- * Loads the GitHub webhook secret from environment variables.
+ * Loads the GitHub webhook secret synchronously (non-production local/test helper).
+ * Refuses to read from environment variables in `NODE_ENV=production`.
  * Checks GITHUB_WEBHOOK_SECRET, falling back to GITHUB_APP_WEBHOOK_SECRET.
  */
 export function loadGithubWebhookSecret(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
+  if (env.NODE_ENV?.trim().toLowerCase() === "production") {
+    throw new SecretsBootstrapError(
+      "production_env_secrets_forbidden",
+      "loadGithubWebhookSecret() cannot read GITHUB_WEBHOOK_SECRET from environment in NODE_ENV=production; use loadGithubWebhookSecretFromSecrets().",
+    );
+  }
   return blankToUndefined(env.GITHUB_WEBHOOK_SECRET ?? env.GITHUB_APP_WEBHOOK_SECRET);
 }
 
+async function resolveOptionalSecretFromClient(
+  client: SecretsClient,
+  name: string,
+): Promise<string | undefined> {
+  try {
+    const secret = await client.getSecret(name);
+    return blankToUndefined(secret.value);
+  } catch (error) {
+    if (error instanceof SecretsAccessDeniedError) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
 /**
- * Loads GitHub App credentials.
+ * Resolves the GitHub webhook secret via `SecretsClient`.
+ * Checks `GITHUB_WEBHOOK_SECRET` first, falling back to `GITHUB_APP_WEBHOOK_SECRET`.
+ * Fails closed in `NODE_ENV=production` if no `SecretsClient` is supplied.
+ */
+export async function loadGithubWebhookSecretFromSecrets(
+  options: LoadGithubAppConfigFromSecretsOptions = {},
+): Promise<string | undefined> {
+  const env = options.env ?? process.env;
+  const isProduction = env.NODE_ENV?.trim().toLowerCase() === "production";
+
+  let client = options.secretsClient;
+  if (!client) {
+    if (isProduction) {
+      throw new SecretsBootstrapError(
+        "missing_secrets_client",
+        "SecretsClient is required to resolve GITHUB_WEBHOOK_SECRET when NODE_ENV=production.",
+      );
+    }
+    client = new EnvSecretsProvider(env);
+  }
+
+  return (
+    (await resolveOptionalSecretFromClient(client, "GITHUB_WEBHOOK_SECRET")) ??
+    (await resolveOptionalSecretFromClient(client, "GITHUB_APP_WEBHOOK_SECRET"))
+  );
+}
+
+/**
+ * Resolves GitHub App credentials using `SecretsClient` for `GITHUB_APP_PRIVATE_KEY`.
+ *
+ * - In `NODE_ENV=production`, requires an explicit `SecretsClient`, forbids
+ *   `GITHUB_APP_PRIVATE_KEY_FILE`, and never falls back to `process.env`.
+ * - Returns `null` when `GITHUB_APP_ID` is unset (and no key file/var is set in non-prod)
+ *   so unrelated API routes still start.
+ * - Throws sanitized errors without exposing private key material.
+ */
+export async function loadGithubAppConfigFromSecrets(
+  options: LoadGithubAppConfigFromSecretsOptions = {},
+): Promise<GithubAppConfig | null> {
+  const env = options.env ?? process.env;
+  const isProduction = env.NODE_ENV === "production";
+  const appId = blankToUndefined(env.GITHUB_APP_ID);
+  const keyFile = blankToUndefined(env.GITHUB_APP_PRIVATE_KEY_FILE);
+  const inlineEnvKey = blankToUndefined(env.GITHUB_APP_PRIVATE_KEY);
+
+  if (isProduction && keyFile !== undefined) {
+    throw new SecretsBootstrapError(
+      "production_key_file_forbidden",
+      "GITHUB_APP_PRIVATE_KEY_FILE cannot be used when NODE_ENV=production; use SecretsClient.",
+    );
+  }
+
+  if (appId === undefined) {
+    if (!isProduction && (inlineEnvKey !== undefined || keyFile !== undefined)) {
+      throw new Error(
+        "GITHUB_APP_ID and one of GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_FILE must be set together.",
+      );
+    }
+    return null;
+  }
+
+  if (!/^[1-9]\d*$/.test(appId)) {
+    throw new Error("GITHUB_APP_ID must be a positive decimal GitHub App ID.");
+  }
+
+  let privateKeyPem: string;
+  if (!isProduction && keyFile !== undefined) {
+    if (inlineEnvKey !== undefined) {
+      throw new Error(
+        "Set only one of GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_FILE.",
+      );
+    }
+    privateKeyPem = readPrivateKeyFile(keyFile);
+  } else {
+    let client = options.secretsClient;
+    if (!client) {
+      if (isProduction) {
+        throw new SecretsBootstrapError(
+          "missing_secrets_client",
+          "SecretsClient is required to resolve GITHUB_APP_PRIVATE_KEY when NODE_ENV=production.",
+        );
+      }
+      client = new EnvSecretsProvider(env);
+    }
+
+    const rawSecret = await resolveRequiredSecret(client, "GITHUB_APP_PRIVATE_KEY");
+    privateKeyPem = normalizePrivateKeyPem(rawSecret);
+  }
+
+  const webhookSecret = await loadGithubWebhookSecretFromSecrets({
+    ...(options.secretsClient !== undefined
+      ? { secretsClient: options.secretsClient }
+      : {}),
+    env,
+  });
+
+  return {
+    appId,
+    privateKeyPem,
+    apiBaseUrl: githubApiBaseUrl(env.GITHUB_API_BASE_URL),
+    ...(webhookSecret !== undefined ? { webhookSecret } : {}),
+  };
+}
+
+/**
+ * Loads GitHub App credentials synchronously (non-production local/test helper).
+ * Refuses to read private keys from environment variables or files in `NODE_ENV=production`.
  * Returns null when the App is not configured so unrelated API routes still start.
  * Throws when configuration is partial or the private key is not a PEM.
  * The thrown messages do not include key material.
@@ -32,6 +173,13 @@ export function loadGithubAppConfig(
 
   if (appId === undefined && inlineKey === undefined && keyFile === undefined) {
     return null;
+  }
+
+  if (env.NODE_ENV === "production") {
+    throw new SecretsBootstrapError(
+      "production_env_secrets_forbidden",
+      "loadGithubAppConfig() cannot read GITHUB_APP_PRIVATE_KEY from environment or file in NODE_ENV=production; use loadGithubAppConfigFromSecrets().",
+    );
   }
 
   if (appId === undefined || (inlineKey === undefined && keyFile === undefined)) {

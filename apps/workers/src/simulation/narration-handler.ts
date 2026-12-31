@@ -9,6 +9,7 @@ import {
   type Job,
 } from "@fluxora/shared-types";
 
+import type { SecretsClient } from "@fluxora/infrastructure";
 import type { JobHandler, JobHandlerContext } from "../handlers.ts";
 import { permanentIngestionError } from "../ingest/errors.ts";
 import {
@@ -28,10 +29,17 @@ export interface SimulationNarrationDependencies {
   }): Promise<SimulationNarrationOrchestrationResult>;
 }
 
-export function createProductionSimulationNarrationDependencies(): SimulationNarrationDependencies {
+export function createProductionSimulationNarrationDependencies(options?: {
+  readonly secretsClient?: SecretsClient | undefined;
+}): SimulationNarrationDependencies {
   return {
-    async orchestrateNarration(options) {
-      return orchestrateSimulationNarration(options);
+    async orchestrateNarration(narrationOptions) {
+      return orchestrateSimulationNarration(
+        narrationOptions,
+        options?.secretsClient !== undefined
+          ? { secretsClient: options.secretsClient }
+          : undefined,
+      );
     },
   };
 }

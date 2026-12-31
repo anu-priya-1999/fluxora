@@ -47,9 +47,20 @@ export async function loadModelGatewayConfig(
     };
   }
 
-  // Real LLM mode: API key must be present in secrets or env
-  const secretsClient =
-    options.secretsClient ?? new EnvSecretsProvider(env);
+  // Real LLM mode: API key must be resolved via SecretsClient (fail closed, no silent env fallback in production)
+  let secretsClient = options.secretsClient;
+  if (!secretsClient) {
+    if (env.NODE_ENV === "production") {
+      throw ModelGatewayError.configurationError(
+        "Real LLM mode in production requires an explicit SecretsClient.",
+        {
+          provider: "anthropic",
+          model: primaryModel,
+        },
+      );
+    }
+    secretsClient = new EnvSecretsProvider(env);
+  }
 
   let apiKey: string | undefined;
 
@@ -57,8 +68,13 @@ export async function loadModelGatewayConfig(
     const secret = await secretsClient.getSecret("ANTHROPIC_API_KEY");
     apiKey = secret.value?.trim();
   } catch {
-    // Secret provider failed or secret is not present
-    apiKey = env.ANTHROPIC_API_KEY?.trim();
+    throw ModelGatewayError.configurationError(
+      "Real LLM mode is enabled (USE_REAL_LLM=true) but ANTHROPIC_API_KEY could not be resolved from SecretsClient.",
+      {
+        provider: "anthropic",
+        model: primaryModel,
+      },
+    );
   }
 
   if (!apiKey || apiKey.length === 0) {

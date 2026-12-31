@@ -5,10 +5,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./lease-heartbeat": "./src/lease-heartbeat.ts",
     "./testing": "./src/testing/test-database.ts"
   },
   "scripts": {
     "migrate": "node --experimental-strip-types src/cli/migrate.ts",
+    "rotate:telemetry-keys": "node --experimental-strip-types src/cli/rotate-telemetry-keys.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "seed": "node --experimental-strip-types src/cli/seed.ts",
@@ -16,6 +18,7 @@
   },
   "dependencies": {
     "@fluxora/evidence": "workspace:*",
+    "@fluxora/infrastructure": "workspace:*",
     "@fluxora/observability": "workspace:*",
     "@fluxora/shared-types": "workspace:*",
     "pg": "^8.16.3"

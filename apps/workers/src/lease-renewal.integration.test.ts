@@ -23,7 +23,7 @@ import {
   setupIsolatedTestDatabase,
   type IsolatedTestDatabaseResult,
 } from "@fluxora/db/testing";
-import { JobWorker } from "./worker.ts";
+import { HeartbeatUnavailableError, JobWorker } from "./worker.ts";
 
 loadRootEnvFile();
 
@@ -303,26 +303,37 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       }
     });
 
-    const exitCode = await Promise.race([
-      new Promise<number>((resolve, reject) => {
-        thread.once("exit", resolve);
-        thread.once("error", reject);
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error("Heartbeat thread deadlocked after JobLeaseLostError")),
-          20_000,
-        ),
-      ),
-    ]);
+    let deadlockTimeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const exitCode = await Promise.race([
+        new Promise<number>((resolve, reject) => {
+          thread.once("exit", resolve);
+          thread.once("error", reject);
+        }),
+        new Promise<never>((_, reject) => {
+          deadlockTimeoutId = setTimeout(
+            () =>
+              reject(
+                new Error("Heartbeat thread deadlocked after JobLeaseLostError"),
+              ),
+            20_000,
+          );
+          deadlockTimeoutId.unref();
+        }),
+      ]);
 
-    assert.equal(exitCode, 0);
-    assert.ok(
-      messages.some((m) => m.type === "lease_lost"),
-      `Expected lease_lost message, got ${JSON.stringify(messages)}`,
-    );
-
-    await completeJob(job.id, reclaimerId, pool);
+      assert.equal(exitCode, 0);
+      assert.ok(
+        messages.some((m) => m.type === "lease_lost"),
+        `Expected lease_lost message, got ${JSON.stringify(messages)}`,
+      );
+    } finally {
+      if (deadlockTimeoutId !== undefined) {
+        clearTimeout(deadlockTimeoutId);
+      }
+      await thread.terminate().catch(() => {});
+      await completeJob(job.id, reclaimerId, pool).catch(() => {});
+    }
   });
 
   it("propagates cooperative AbortSignal to handler on lease loss and preserves reclaimer ownership", async () => {
@@ -339,45 +350,179 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
       ),
     );
 
+    type CoopAbortStage =
+      | "not_entered"
+      | "entered"
+      | "waiting_for_expiry"
+      | "reclaiming"
+      | "reclaim_failed"
+      | "waiting_for_abort"
+      | "abort_timed_out"
+      | "aborted";
+
+    let stage: CoopAbortStage = "not_entered";
+    let handlerError: unknown = null;
+    let initialLeaseExpiresAt: Date | null = null;
+    let reclaimResultId: string | null = null;
     let sideEffectCommitted = false;
     let observedAbort = false;
     let reclaimerId: string | null = null;
     const lostErrors: Error[] = [];
+    const renewalErrors: Error[] = [];
+
+    const formatDiagnostics = () =>
+      JSON.stringify({
+        jobId: job.id,
+        stage,
+        initialLeaseExpiresAt: initialLeaseExpiresAt?.toISOString() ?? null,
+        reclaimerId,
+        reclaimResultId,
+        observedAbort,
+        sideEffectCommitted,
+        lostErrorCount: lostErrors.length,
+        renewalErrorMessages: renewalErrors.map((e) => e.message),
+        handlerError:
+          handlerError instanceof Error
+            ? handlerError.message
+            : handlerError !== null
+              ? String(handlerError)
+              : null,
+      });
 
     const worker = new JobWorker({
       workerId: `lease-int-coop-${Date.now()}`,
       allowedJobTypes: [testJobType],
-      leaseSeconds: 5,
-      leaseRenewalIntervalMs: 6_000,
+      leaseSeconds: 20,
+      leaseRenewalIntervalMs: 30_000,
+      heartbeatStartupTimeoutMs: 30_000,
+      waitForHeartbeatReady: true,
       useThreadedLeaseRenewal: true,
       onLeaseLost: (_j, err) => lostErrors.push(err),
+      onLeaseRenewalError: (_j, err) => renewalErrors.push(err),
       handlers: {
-        [testJobType]: async (_claimedJob, context) => {
-          // Wait for 5s lease to expire before first 6s renewal tick, then reclaim
-          await new Promise((r) => setTimeout(r, 5_250));
-          reclaimerId = `coop-reclaimer-${Date.now()}`;
-          const reclaimed = await claimNextJob(reclaimerId, 10, pool, [testJobType]);
-          assert.equal(reclaimed?.id, job.id);
+        [testJobType]: async (claimedJob, context) => {
+          stage = "entered";
+          try {
+            if (claimedJob.id !== job.id) {
+              throw new Error(
+                `Expected claimed job ${job.id}, got ${claimedJob.id}`,
+              );
+            }
 
-          // Wait for the 6s threaded renewal tick to hit PostgreSQL and receive lease_lost
-          const deadline = Date.now() + 20_000;
-          while (!context?.signal.aborted && Date.now() < deadline) {
-            await new Promise((r) => setTimeout(r, 50));
+            // Read the actual renewed leaseExpiresAt from PostgreSQL (set by the
+            // heartbeat thread's initial renewal before reporting readiness).
+            stage = "waiting_for_expiry";
+            const renewedJob = await asProducer((producerPool) =>
+              getJobById(orgId, job.id, producerPool),
+            );
+            if (renewedJob?.leaseExpiresAt == null) {
+              throw new Error(
+                `Expected renewed leaseExpiresAt for job ${job.id}, got ${String(renewedJob?.leaseExpiresAt)}`,
+              );
+            }
+            initialLeaseExpiresAt = renewedJob.leaseExpiresAt;
+
+            // Wait until the actual database-reported lease has expired (+ safety margin),
+            // leaving a wide reclamation window before the 30s renewal tick fires.
+            const safetyMarginMs = 300;
+            const waitMs = Math.max(
+              0,
+              initialLeaseExpiresAt.getTime() + safetyMarginMs - Date.now(),
+            );
+            if (waitMs > 0) {
+              await new Promise((r) => setTimeout(r, waitMs));
+            }
+
+            stage = "reclaiming";
+            reclaimerId = `coop-reclaimer-${Date.now()}`;
+            const reclaimed = await claimNextJob(reclaimerId, 30, pool, [
+              testJobType,
+            ]);
+            reclaimResultId = reclaimed?.id ?? null;
+            if (reclaimed?.id !== job.id) {
+              stage = "reclaim_failed";
+              throw new Error(
+                `Reclaimer ${reclaimerId} failed to reclaim job ${job.id} (got ${String(reclaimResultId)}, leaseExpiresAt=${initialLeaseExpiresAt.toISOString()}, now=${new Date().toISOString()})`,
+              );
+            }
+
+            // Wait for the 30s threaded renewal tick to hit PostgreSQL and receive lease_lost
+            stage = "waiting_for_abort";
+            const deadline = Date.now() + 35_000;
+            while (!context?.signal.aborted && Date.now() < deadline) {
+              await new Promise((r) => setTimeout(r, 50));
+            }
+            observedAbort = context?.signal.aborted ?? false;
+            if (!observedAbort) {
+              stage = "abort_timed_out";
+              throw new Error(
+                `Handler reached abort wait for job ${job.id} but signal was not aborted within 35000ms`,
+              );
+            }
+
+            stage = "aborted";
+            context?.signal.throwIfAborted();
+            sideEffectCommitted = true;
+          } catch (error) {
+            if (stage !== "aborted") {
+              handlerError = error;
+            }
+            throw error;
           }
-          observedAbort = context?.signal.aborted ?? false;
-          context?.signal.throwIfAborted();
-          sideEffectCommitted = true;
         },
       },
     });
 
     const processed = await worker.runOnce();
-    assert.equal(processed, true);
-    assert.equal(observedAbort, true);
-    assert.equal(sideEffectCommitted, false);
-    assert.equal(lostErrors.length, 1);
+    assert.equal(
+      processed,
+      true,
+      `Expected worker.runOnce() to process job: ${formatDiagnostics()}`,
+    );
+    assert.notEqual(
+      stage,
+      "not_entered",
+      `Handler never entered: ${formatDiagnostics()}`,
+    );
+    assert.equal(
+      handlerError,
+      null,
+      `Handler failed during stage "${stage}": ${formatDiagnostics()}`,
+    );
+    assert.equal(
+      reclaimResultId,
+      job.id,
+      `Reclaimer could not reclaim job: ${formatDiagnostics()}`,
+    );
+    assert.equal(
+      observedAbort,
+      true,
+      `Handler did not observe cooperative AbortSignal: ${formatDiagnostics()}`,
+    );
+    assert.equal(
+      stage,
+      "aborted",
+      `Expected handler stage "aborted": ${formatDiagnostics()}`,
+    );
+    assert.equal(
+      sideEffectCommitted,
+      false,
+      `Handler committed side effect after lease loss: ${formatDiagnostics()}`,
+    );
+    assert.equal(
+      lostErrors.length,
+      1,
+      `Expected exactly 1 onLeaseLost callback: ${formatDiagnostics()}`,
+    );
+    assert.equal(
+      renewalErrors.length,
+      0,
+      `Unexpected lease renewal errors: ${formatDiagnostics()}`,
+    );
 
-    const midState = await asProducer((producerPool) => getJobById(orgId, job.id, producerPool));
+    const midState = await asProducer((producerPool) =>
+      getJobById(orgId, job.id, producerPool),
+    );
     assert.equal(midState?.status, "running");
     assert.equal(midState?.lockedBy, reclaimerId);
 
@@ -548,6 +693,12 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
     assert.equal(processed, true);
     assert.equal(handlerCalled, false, "handler must not execute when PostgreSQL is unreachable");
     assert.equal(renewalErrors.length, 1);
+    assert.ok(renewalErrors[0] instanceof HeartbeatUnavailableError);
+    assert.doesNotMatch(renewalErrors[0].message, /failed to become ready within/i);
+    assert.match(
+      renewalErrors[0].message,
+      /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|connect/i,
+    );
 
     const updated = await asProducer((producerPool) => getJobById(orgId, job.id, producerPool));
     assert.equal(updated?.status, "pending");
@@ -593,6 +744,12 @@ describeIfDb("Step 72: JobWorker PostgreSQL lease renewal integration", () => {
     assert.equal(processed, true);
     assert.equal(handlerCalled, false, "handler must not execute on authentication failure");
     assert.equal(renewalErrors.length, 1);
+    assert.ok(renewalErrors[0] instanceof HeartbeatUnavailableError);
+    assert.doesNotMatch(renewalErrors[0].message, /failed to become ready within/i);
+    assert.match(
+      renewalErrors[0].message,
+      /password authentication failed|authentication failed/i,
+    );
 
     const updated = await asProducer((producerPool) => getJobById(orgId, job.id, producerPool));
     assert.equal(updated?.status, "pending");

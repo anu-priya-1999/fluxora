@@ -32,6 +32,7 @@ import type {
   ChatHistoryMessageDto,
 } from "@fluxora/shared-types";
 
+import type { SecretsClient } from "@fluxora/infrastructure";
 import { createModelGateway } from "../factory.ts";
 import type { ValidationIssue } from "../structured-output/index.ts";
 import type {
@@ -94,6 +95,7 @@ export type ChatQueryOrchestrationResult =
 export interface ChatQueryOrchestratorDependencies {
   pool?: DbPool | undefined;
   gateway?: ModelGateway | undefined;
+  secretsClient?: SecretsClient | undefined;
   getAIAnalysisBySubject?: typeof getAIAnalysisBySubject | undefined;
   saveAIAnalysis?: typeof saveAIAnalysis | undefined;
   getRepositoryById?: typeof getRepositoryById | undefined;
@@ -164,7 +166,13 @@ export async function orchestrateChatQuery(
   const save = deps?.saveAIAnalysis ?? saveAIAnalysis;
   const fetchRepo = deps?.getRepositoryById ?? getRepositoryById;
   const fetchRun = deps?.getAnalysisRunById ?? getAnalysisRunById;
-  const gateway = deps?.gateway ?? (await createModelGateway());
+  const gateway =
+    deps?.gateway ??
+    (await createModelGateway(
+      deps?.secretsClient !== undefined
+        ? { secretsClient: deps.secretsClient }
+        : {},
+    ));
 
   const maxExecutionTimeMs = Math.min(
     Math.max(1, options.maxExecutionTimeMs ?? CHAT_EXECUTION_LIMITS.MAX_EXECUTION_TIME_MS),

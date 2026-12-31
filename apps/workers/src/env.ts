@@ -2,13 +2,34 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Loads repo-root `.env` when a variable is not already set. */
-export function loadRootEnv(): void {
-  const envPath = path.resolve(
-    fileURLToPath(new URL("../../../.env", import.meta.url)),
-  );
+export interface LoadRootEnvOptions {
+  readonly nodeEnv?: string | undefined;
+  readonly envPath?: string | undefined;
+  readonly targetEnv?: NodeJS.ProcessEnv | undefined;
+}
+
+export function shouldLoadRootEnv(
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): boolean {
+  return nodeEnv !== "production";
+}
+
+/**
+ * Loads repo-root `.env` when a variable is not already set.
+ * Skips `.env` loading completely when `NODE_ENV === "production"`.
+ */
+export function loadRootEnv(options: LoadRootEnvOptions = {}): boolean {
+  const targetEnv = options.targetEnv ?? process.env;
+  const nodeEnv = options.nodeEnv ?? targetEnv.NODE_ENV;
+  if (!shouldLoadRootEnv(nodeEnv)) {
+    return false;
+  }
+
+  const envPath =
+    options.envPath ??
+    path.resolve(fileURLToPath(new URL("../../../.env", import.meta.url)));
   if (!existsSync(envPath)) {
-    return;
+    return false;
   }
 
   const content = readFileSync(envPath, "utf8");
@@ -29,8 +50,10 @@ export function loadRootEnv(): void {
     ) {
       value = value.slice(1, -1);
     }
-    if (key.length > 0 && process.env[key] === undefined) {
-      process.env[key] = value;
+    if (key.length > 0 && targetEnv[key] === undefined) {
+      targetEnv[key] = value;
     }
   }
+
+  return true;
 }

@@ -1,3 +1,4 @@
+import type { SecretsClient } from "@fluxora/infrastructure";
 import type { Job } from "@fluxora/shared-types";
 import {
   CHAT_QUERY_JOB_TYPE,
@@ -10,6 +11,7 @@ import {
 } from "@fluxora/shared-types";
 
 import { testEchoHandler } from "./handlers/test-echo.ts";
+import type { GithubAppConfig } from "./github/config.ts";
 import {
   createProductionIngestDependencies,
   createRepositoryIngestHandler,
@@ -83,17 +85,46 @@ export function createDefaultJobHandlers(options?: {
   chatQueryHandler?: JobHandler;
   telemetryEnrichHandler?: JobHandler;
   pool?: WorkerPool;
+  secretsClient?: SecretsClient;
+  githubAppConfig?: GithubAppConfig | null;
 }): JobHandlerRegistry {
+  if (
+    (options?.pool === "analysis" ||
+      options?.pool === "impact" ||
+      options?.pool === "simulation") &&
+    (options.secretsClient !== undefined || options.githubAppConfig !== undefined)
+  ) {
+    throw new Error(
+      `Security violation: SecretsClient and GitHub credentials cannot be injected into the "${options.pool}" worker pool.`,
+    );
+  }
+  if (options?.pool === "ai" && options.githubAppConfig !== undefined) {
+    throw new Error(
+      'Security violation: GitHub credentials cannot be injected into the "ai" worker pool.',
+    );
+  }
+  const ingestDepsOptions = {
+    ...(options?.secretsClient !== undefined
+      ? { secretsClient: options.secretsClient }
+      : {}),
+    ...(options?.githubAppConfig !== undefined
+      ? { githubAppConfig: options.githubAppConfig }
+      : {}),
+  };
   const factories: Record<string, () => JobHandler> = {
     [REPOSITORY_INGEST_JOB_TYPE]: () =>
       options?.ingestHandler ??
-      createRepositoryIngestHandler(createProductionIngestDependencies()),
+      createRepositoryIngestHandler(
+        createProductionIngestDependencies(ingestDepsOptions),
+      ),
     [REPOSITORY_ANALYZE_JOB_TYPE]: () =>
       options?.analyzeHandler ??
       createRepositoryAnalyzeHandler(createProductionAnalyzeDependencies()),
     [PULL_REQUEST_WEBHOOK_JOB_TYPE]: () =>
       options?.pullRequestWebhookHandler ??
-      createPullRequestWebhookHandler(createProductionPullRequestDependencies()),
+      createPullRequestWebhookHandler(
+        createProductionPullRequestDependencies(ingestDepsOptions),
+      ),
     [PULL_REQUEST_IMPACT_ANALYSIS_JOB_TYPE]: () =>
       options?.pullRequestImpactAnalysisHandler ??
       createPullRequestImpactAnalysisHandler(
@@ -102,11 +133,21 @@ export function createDefaultJobHandlers(options?: {
     [SIMULATION_NARRATION_JOB_TYPE]: () =>
       options?.simulationNarrationHandler ??
       createSimulationNarrationHandler(
-        createProductionSimulationNarrationDependencies(),
+        createProductionSimulationNarrationDependencies(
+          options?.secretsClient !== undefined
+            ? { secretsClient: options.secretsClient }
+            : undefined,
+        ),
       ),
     [CHAT_QUERY_JOB_TYPE]: () =>
       options?.chatQueryHandler ??
-      createChatQueryHandler(createProductionChatQueryDependencies()),
+      createChatQueryHandler(
+        createProductionChatQueryDependencies(
+          options?.secretsClient !== undefined
+            ? { secretsClient: options.secretsClient }
+            : undefined,
+        ),
+      ),
     [TELEMETRY_ENRICH_JOB_TYPE]: () =>
       options?.telemetryEnrichHandler ??
       createTelemetryEnrichHandler(createProductionTelemetryEnrichDependencies()),

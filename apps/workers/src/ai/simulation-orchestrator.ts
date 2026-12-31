@@ -32,6 +32,7 @@ import type {
   AIExplanationOutputDto,
 } from "@fluxora/shared-types";
 
+import type { SecretsClient } from "@fluxora/infrastructure";
 import { createModelGateway } from "./factory.ts";
 import {
   classifyGatewayErrorForFallback,
@@ -95,6 +96,7 @@ export type SimulationNarrationOrchestrationResult =
 export interface SimulationNarrationOrchestratorDependencies {
   pool?: Parameters<typeof saveAIAnalysis>[0] | undefined;
   gateway?: ModelGateway | undefined;
+  secretsClient?: SecretsClient | undefined;
   loadContext?: typeof loadSimulationNarrationContext | undefined;
   buildRequest?: typeof buildSimulationNarrationRequest | undefined;
   validateWithRetry?: typeof validateSimulationNarrationWithRetry | undefined;
@@ -129,7 +131,13 @@ export async function orchestrateSimulationNarration(
   const loadCtx = deps?.loadContext ?? loadSimulationNarrationContext;
   const buildReq = deps?.buildRequest ?? buildSimulationNarrationRequest;
   const validate = deps?.validateWithRetry ?? validateSimulationNarrationWithRetry;
-  const gateway = deps?.gateway ?? (await createModelGateway());
+  const gateway =
+    deps?.gateway ??
+    (await createModelGateway(
+      deps?.secretsClient !== undefined
+        ? { secretsClient: deps.secretsClient }
+        : {},
+    ));
 
   const span = tracer.startSpan("fluxora.ai.orchestrate_simulation_narration", {
     attributes: {

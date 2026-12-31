@@ -86,6 +86,7 @@ merge to main
 ## 13.6 Secrets & configuration
 
 - Per-environment secrets injected at deploy time from the secrets manager (`11-security-architecture.md §11.3`), never baked into container images.
+- Both `@fluxora/api` (`apps/api/src/env.ts`) and `@fluxora/workers` (`apps/workers/src/env.ts`) skip repository-root `.env` loading completely when `NODE_ENV=production`, resolving runtime secrets through `bootstrapSecretsClient` (`packages/infrastructure/src/secrets/bootstrap.ts`) with bounded-TTL in-memory caching (`CachedSecretsClient`) cleared on graceful shutdown. The `analysis` worker pool is prohibited from bootstrapping `SecretsClient` or `KeyProvider`.
 - Configuration (feature flags, rule-table versions, prompt versions) is code-deployed, not runtime-mutable in production without going through the same CI/CD review path — this is a deliberate choice to keep the deterministic core's behavior fully reproducible from a given commit SHA.
 
 ## 13.7 Release strategy

@@ -1,7 +1,10 @@
+import { resolveRequiredSecret, type SecretsClient } from "@fluxora/infrastructure";
+
 const SECRET_MIN_LENGTH = 32;
 
 export interface AuthConfig {
   port: number;
+  clerkSecretKey?: string | undefined;
 }
 
 export function loadAuthConfig(
@@ -17,6 +20,27 @@ export function loadAuthConfig(
 
   return {
     port: readPort(env.PORT ?? env.API_PORT),
+  };
+}
+
+export async function loadAuthConfigFromSecrets(
+  secretsClient: SecretsClient,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<AuthConfig> {
+  const clerkSecretKey = await resolveRequiredSecret(
+    secretsClient,
+    "CLERK_SECRET_KEY",
+  );
+
+  if (clerkSecretKey.length < SECRET_MIN_LENGTH) {
+    throw new Error(
+      `CLERK_SECRET_KEY must be at least ${SECRET_MIN_LENGTH} characters.`,
+    );
+  }
+
+  return {
+    port: readPort(env.PORT ?? env.API_PORT),
+    clerkSecretKey,
   };
 }
 

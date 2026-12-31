@@ -2,6 +2,7 @@ export interface WorkerShutdownDependencies {
   readonly abortController: AbortController;
   readonly workerRunPromise: Promise<void>;
   readonly closePool: () => Promise<void>;
+  readonly closeSecretsClient?: () => Promise<void> | void;
   readonly shutdownTelemetry: () => Promise<void>;
   readonly onExit: (exitCode: number) => void;
   readonly logError?: (message: string, error: unknown) => void;
@@ -32,6 +33,13 @@ export function createWorkerShutdownHandler(
         await deps.workerRunPromise;
       } catch (error: unknown) {
         logError("[worker] stopped with error during shutdown:", error);
+        exitCode = 1;
+      }
+
+      try {
+        await deps.closeSecretsClient?.();
+      } catch (error: unknown) {
+        logError("[worker] secrets client close failed:", error);
         exitCode = 1;
       }
 

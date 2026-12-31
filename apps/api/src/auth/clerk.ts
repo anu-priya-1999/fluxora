@@ -8,9 +8,19 @@ const authorizedParties = (
   .filter(Boolean);
 
 let clerkClientInstance: ReturnType<typeof createClerkClient> | null = null;
+let configuredSecretKey: string | null = null;
+
+export function configureClerkSecretKey(secretKey: string): void {
+  const trimmed = secretKey.trim();
+  if (!trimmed) {
+    throw new Error("CLERK_SECRET_KEY is required.");
+  }
+  configuredSecretKey = trimmed;
+  clerkClientInstance = null;
+}
 
 function getSecretKey(): string {
-  const secretKey = process.env.CLERK_SECRET_KEY;
+  const secretKey = configuredSecretKey ?? process.env.CLERK_SECRET_KEY;
   if (!secretKey) {
     throw new Error("CLERK_SECRET_KEY is required.");
   }

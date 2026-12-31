@@ -48,4 +48,9 @@ export class CachedSecretsClient implements SecretsClient {
   clearSecret(name: string): void {
     this.cache.delete(name);
   }
+
+  async close(): Promise<void> {
+    this.cache.clear();
+    await this.source.close?.();
+  }
 }

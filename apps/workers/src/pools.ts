@@ -113,3 +113,21 @@ export function isJobTypeAllowedForPool(
 ): boolean {
   return WORKER_POOL_JOB_TYPES[pool].includes(jobType);
 }
+
+/**
+ * Establishes and verifies the worker process service identity from the validated pool.
+ * Fails closed if a conflicting FLUXORA_SERVICE_ROLE is already set.
+ */
+export function establishWorkerServiceIdentity(
+  workerPool: WorkerPool,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const expectedRole = `worker-${workerPool}`;
+  const existingRole = env.FLUXORA_SERVICE_ROLE?.trim().toLowerCase();
+  if (existingRole && existingRole !== expectedRole) {
+    throw new Error(
+      `Security violation: worker pool "${workerPool}" cannot start with FLUXORA_SERVICE_ROLE="${existingRole}".`,
+    );
+  }
+  env.FLUXORA_SERVICE_ROLE = expectedRole;
+}

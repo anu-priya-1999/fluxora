@@ -527,10 +527,18 @@ export class JobWorker {
               } catch {
                 // Thread may have already exited
               }
+              let stopTimeoutId: ReturnType<typeof setTimeout> | undefined;
               const timedOut = await Promise.race([
                 exitPromise.then(() => false),
-                sleep(2_000).then(() => true),
-              ]);
+                new Promise<boolean>((resolve) => {
+                  stopTimeoutId = setTimeout(() => resolve(true), 2_000);
+                  stopTimeoutId.unref();
+                }),
+              ]).finally(() => {
+                if (stopTimeoutId !== undefined) {
+                  clearTimeout(stopTimeoutId);
+                }
+              });
               if (timedOut && !exited) {
                 await thread.terminate().catch(() => {});
                 await exitPromise;

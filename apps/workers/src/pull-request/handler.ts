@@ -3,6 +3,7 @@ import {
   getRepositoryByGithubRepoId,
   savePullRequestWithFiles,
 } from "@fluxora/db";
+import type { SecretsClient } from "@fluxora/infrastructure";
 import {
   PULL_REQUEST_WEBHOOK_JOB_TYPE,
   type Job,
@@ -13,7 +14,11 @@ import {
   createGithubIngestClient,
   type GithubPullRequestClient,
 } from "../github/client.ts";
-import { loadGithubAppConfig } from "../github/config.ts";
+import {
+  loadGithubAppConfig,
+  loadGithubAppConfigFromSecrets,
+  type GithubAppConfig,
+} from "../github/config.ts";
 import {
   permanentIngestionError,
   retryableIngestionError,
@@ -24,10 +29,41 @@ import {
   type PullRequestProcessorDependencies,
 } from "./processor.ts";
 
+export interface ProductionPullRequestDependenciesOptions {
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly secretsClient?: SecretsClient | undefined;
+  readonly githubAppConfig?: GithubAppConfig | null | undefined;
+}
+
 export function createProductionPullRequestDependencies(
-  env: NodeJS.ProcessEnv = process.env,
+  envOrOptions: NodeJS.ProcessEnv | ProductionPullRequestDependenciesOptions = process.env,
 ): PullRequestProcessorDependencies {
-  const config = loadGithubAppConfig(env);
+  const isOptionsObject =
+    "env" in envOrOptions ||
+    "secretsClient" in envOrOptions ||
+    "githubAppConfig" in envOrOptions;
+  const options: ProductionPullRequestDependenciesOptions = isOptionsObject
+    ? (envOrOptions as ProductionPullRequestDependenciesOptions)
+    : { env: envOrOptions as NodeJS.ProcessEnv };
+  const env = options.env ?? process.env;
+
+  let github: GithubPullRequestClient;
+  if (options.githubAppConfig !== undefined) {
+    github =
+      options.githubAppConfig === null
+        ? missingGithubConfigClient()
+        : createGithubIngestClient({ config: options.githubAppConfig });
+  } else if (options.secretsClient !== undefined) {
+    github = createSecretsBackedGithubPullRequestClient(options.secretsClient, env);
+  } else if (env.NODE_ENV === "production") {
+    github = missingProductionSecretsGithubClient();
+  } else {
+    const config = loadGithubAppConfig(env);
+    github =
+      config === null
+        ? missingGithubConfigClient()
+        : createGithubIngestClient({ config });
+  }
 
   return {
     lookup: {
@@ -35,10 +71,7 @@ export function createProductionPullRequestDependencies(
         return getRepositoryByGithubRepoId(getPool(), organizationId, githubRepoId);
       },
     },
-    github:
-      config === null
-        ? missingGithubConfigClient()
-        : createGithubIngestClient({ config }),
+    github,
     storage: {
       async savePullRequestWithFiles(input) {
         return savePullRequestWithFiles(getPool(), input);
@@ -76,5 +109,61 @@ function missingGithubConfigClient(): GithubPullRequestClient {
     mintInstallationToken: missing,
     getPullRequest: missing,
     getPullRequestFiles: missing,
+  };
+}
+
+function missingProductionSecretsGithubClient(): GithubPullRequestClient {
+  const missing = async (): Promise<never> => {
+    throw retryableIngestionError(
+      "misconfigured",
+      "SecretsClient is required to resolve GitHub App credentials in production",
+    );
+  };
+
+  return {
+    mintInstallationToken: missing,
+    getPullRequest: missing,
+    getPullRequestFiles: missing,
+  };
+}
+
+function createSecretsBackedGithubPullRequestClient(
+  secretsClient: SecretsClient,
+  env: NodeJS.ProcessEnv,
+): GithubPullRequestClient {
+  let cachedPromise: Promise<GithubPullRequestClient> | undefined;
+
+  const resolveClient = async (): Promise<GithubPullRequestClient> => {
+    if (!cachedPromise) {
+      cachedPromise = loadGithubAppConfigFromSecrets({ secretsClient, env }).then(
+        (config) =>
+          config === null
+            ? missingGithubConfigClient()
+            : createGithubIngestClient({ config }),
+      );
+    }
+    return cachedPromise;
+  };
+
+  return {
+    async mintInstallationToken(installationId, signal) {
+      return (await resolveClient()).mintInstallationToken(installationId, signal);
+    },
+    async getPullRequest(token, fullName, pullNumber, signal) {
+      return (await resolveClient()).getPullRequest(
+        token,
+        fullName,
+        pullNumber,
+        signal,
+      );
+    },
+    async getPullRequestFiles(token, fullName, pullNumber, options) {
+      return (await resolveClient()).getPullRequestFiles(
+        token,
+        fullName,
+        pullNumber,
+        options,
+      );
+    },
   };
 }

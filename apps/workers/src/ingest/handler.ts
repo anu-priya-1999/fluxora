@@ -7,7 +7,7 @@ import {
   getRepositoryById,
   updateRepository,
 } from "@fluxora/db";
-import type { ObjectStorageClient } from "@fluxora/infrastructure";
+import type { ObjectStorageClient, SecretsClient } from "@fluxora/infrastructure";
 import {
   REPOSITORY_INGEST_JOB_TYPE,
   type Job,
@@ -15,7 +15,11 @@ import {
 
 import type { JobHandler, JobHandlerContext } from "../handlers.ts";
 import { createGithubIngestClient } from "../github/client.ts";
-import { loadGithubAppConfig } from "../github/config.ts";
+import {
+  loadGithubAppConfig,
+  loadGithubAppConfigFromSecrets,
+  type GithubAppConfig,
+} from "../github/config.ts";
 import { redactForLog } from "../github/redact.ts";
 import { retryableIngestionError, permanentIngestionError } from "./errors.ts";
 import { ingestRepositoryJob } from "./ingest.ts";
@@ -28,39 +32,66 @@ import {
 } from "./storage-config.ts";
 import { removeIngestWorkDir } from "./workdir.ts";
 
+export interface ProductionIngestDependenciesOptions {
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly secretsClient?: SecretsClient | undefined;
+  readonly githubAppConfig?: GithubAppConfig | null | undefined;
+}
+
 export function createProductionIngestDependencies(
-  env: NodeJS.ProcessEnv = process.env,
+  envOrOptions: NodeJS.ProcessEnv | ProductionIngestDependenciesOptions = process.env,
 ): RepositoryIngestDependencies {
-  const config = loadGithubAppConfig(env);
+  const isOptionsObject =
+    "env" in envOrOptions ||
+    "secretsClient" in envOrOptions ||
+    "githubAppConfig" in envOrOptions;
+  const options: ProductionIngestDependenciesOptions = isOptionsObject
+    ? (envOrOptions as ProductionIngestDependenciesOptions)
+    : { env: envOrOptions as NodeJS.ProcessEnv };
+  const env = options.env ?? process.env;
   const storageConfig = loadObjectStorageConfig(env);
-  const pool = getPool();
   const storage =
     storageConfig === null
       ? missingObjectStorageClient()
       : createObjectStorageClient(storageConfig);
 
+  let github: RepositoryIngestDependencies["github"];
+  if (options.githubAppConfig !== undefined) {
+    github =
+      options.githubAppConfig === null
+        ? missingGithubConfigClient()
+        : createGithubIngestClient({ config: options.githubAppConfig });
+  } else if (options.secretsClient !== undefined) {
+    github = createSecretsBackedGithubIngestClient(options.secretsClient, env);
+  } else if (env.NODE_ENV === "production") {
+    github = missingProductionSecretsGithubClient();
+  } else {
+    const config = loadGithubAppConfig(env);
+    github =
+      config === null
+        ? missingGithubConfigClient()
+        : createGithubIngestClient({ config });
+  }
+
   return {
     lookup: {
       async getRepositoryById(organizationId, repositoryId) {
-        return getRepositoryById(pool, organizationId, repositoryId);
+        return getRepositoryById(getPool(), organizationId, repositoryId);
       },
       async getGithubInstallationId(organizationId) {
         const installation = await getGithubInstallationByOrganizationId(
-          pool,
+          getPool(),
           organizationId,
         );
         return installation === null ? null : installation.githubInstallationId;
       },
       async updateConnectionStatus(organizationId, repositoryId, status) {
-        await updateRepository(pool, organizationId, repositoryId, {
+        await updateRepository(getPool(), organizationId, repositoryId, {
           connectionStatus: status,
         });
       },
     },
-    github:
-      config === null
-        ? missingGithubConfigClient()
-        : createGithubIngestClient({ config }),
+    github,
     limits: loadIngestLimits(env),
     storage,
     objectStorageUri: (key) => {
@@ -75,15 +106,15 @@ export function createProductionIngestDependencies(
     },
     snapshots: {
       create(input) {
-        return createRepositorySnapshot(pool, input);
+        return createRepositorySnapshot(getPool(), input);
       },
       createAndEnqueueAnalysis(input) {
-        return createRepositorySnapshotAndEnqueueAnalysis(pool, input);
+        return createRepositorySnapshotAndEnqueueAnalysis(getPool(), input);
       },
     },
     events: {
       async publish(input) {
-        return createEvent(pool, input);
+        return createEvent(getPool(), input);
       },
     },
   };
@@ -130,6 +161,62 @@ function missingGithubConfigClient(): RepositoryIngestDependencies["github"] {
     getRepository: missing,
     resolveCommit: missing,
     downloadTarball: missing,
+  };
+}
+
+function missingProductionSecretsGithubClient(): RepositoryIngestDependencies["github"] {
+  const missing = async (): Promise<never> => {
+    throw retryableIngestionError(
+      "misconfigured",
+      "SecretsClient is required to resolve GitHub App credentials in production",
+    );
+  };
+
+  return {
+    mintInstallationToken: missing,
+    getRepository: missing,
+    resolveCommit: missing,
+    downloadTarball: missing,
+  };
+}
+
+function createSecretsBackedGithubIngestClient(
+  secretsClient: SecretsClient,
+  env: NodeJS.ProcessEnv,
+): RepositoryIngestDependencies["github"] {
+  let cachedPromise: Promise<RepositoryIngestDependencies["github"]> | undefined;
+
+  const resolveClient = async (): Promise<RepositoryIngestDependencies["github"]> => {
+    if (!cachedPromise) {
+      cachedPromise = loadGithubAppConfigFromSecrets({ secretsClient, env }).then(
+        (config) =>
+          config === null
+            ? missingGithubConfigClient()
+            : createGithubIngestClient({ config }),
+      );
+    }
+    return cachedPromise;
+  };
+
+  return {
+    async mintInstallationToken(installationId, signal) {
+      return (await resolveClient()).mintInstallationToken(installationId, signal);
+    },
+    async getRepository(token, githubRepoId, signal) {
+      return (await resolveClient()).getRepository(token, githubRepoId, signal);
+    },
+    async resolveCommit(token, fullName, ref, signal) {
+      return (await resolveClient()).resolveCommit(token, fullName, ref, signal);
+    },
+    async downloadTarball(token, fullName, commitSha, limits, signal) {
+      return (await resolveClient()).downloadTarball(
+        token,
+        fullName,
+        commitSha,
+        limits,
+        signal,
+      );
+    },
   };
 }
 

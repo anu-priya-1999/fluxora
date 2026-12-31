@@ -143,6 +143,9 @@ importers:
       '@fluxora/evidence':
         specifier: workspace:*
         version: link:../evidence
+      '@fluxora/infrastructure':
+        specifier: workspace:*
+        version: link:../infrastructure
       '@fluxora/observability':
         specifier: workspace:*
         version: link:../observability

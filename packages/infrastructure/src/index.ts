@@ -56,3 +56,85 @@ export { SecretsManagerProvider } from "./secrets/aws-secrets-manager.ts";
 export type {
   SecretsManagerProviderOptions,
 } from "./secrets/aws-secrets-manager.ts";
+
+export {
+  DEFAULT_SECRETS_CACHE_TTL_SECONDS,
+  MAX_SECRETS_CACHE_TTL_SECONDS,
+  RUNTIME_SECRET_ALLOWLISTS,
+  SecretsAccessDeniedError,
+  SecretsBootstrapError,
+  bootstrapSecretsClient,
+  resolveRequiredSecret,
+  type SecretsBootstrapOptions,
+  type SecretsProviderKind,
+  type SecretsRuntimeScope,
+} from "./secrets/bootstrap.ts";
+
+export { ScopedSecretsClient } from "./secrets/scoped.ts";
+
+export {
+  AES_256_KEY_BYTES,
+  ENVELOPE_ALGORITHM,
+  ENVELOPE_FORMAT_VERSION,
+  ENVELOPE_PREFIX,
+  EnvelopeDecryptionError,
+  EnvelopeFormatError,
+  GCM_IV_BYTES,
+  GCM_TAG_BYTES,
+  KeyAccessDeniedError,
+  KeyProviderError,
+  KmsError,
+  ProductionSecurityError,
+  type DecryptDataKeyInput,
+  type DecryptResult,
+  type EncryptResult,
+  type EncryptionAadContext,
+  type EnvelopeContext,
+  type EnvelopeMetadata,
+  type GeneratedDataKey,
+  type KeyMetadata,
+  type KeyOperationContext,
+  type KeyProvider,
+  type ParsedEnvelope,
+} from "./kms/types.ts";
+
+export { buildCanonicalAad, validateAadContext } from "./kms/aad.ts";
+
+export {
+  EnvelopeEncryptor,
+  parseEnvelope,
+  serializeEnvelope,
+  type DecryptEnvelopeOptions,
+} from "./kms/envelope.ts";
+
+export {
+  LocalTestKeyProvider,
+  type LocalTestKeyMaterial,
+  type LocalTestKeyProviderOptions,
+} from "./kms/local-test-key-provider.ts";
+
+export {
+  AuthorizedKeyProvider,
+  authorizeKeyOperation,
+  isAnalysisIdentity,
+  type KeyAuthorizationRequest,
+  type KeyCallerService,
+  type KeyOperation,
+  type KeyPurpose,
+  type TrustedKeyCallerIdentity,
+} from "./kms/authorization.ts";
+
+export {
+  createApiKeyIdentity,
+  createIngestWorkerKeyIdentity,
+  createRotationCliKeyIdentity,
+} from "./kms/bootstrap.ts";
+
+export {
+  UnsupportedEnvelopeForRotationError,
+  rotateEnvelope,
+  type RotateEnvelopeInput,
+  type RotateEnvelopeResult,
+  type RotationAuditEvent,
+  type RotationOutcome,
+} from "./kms/rotation.ts";

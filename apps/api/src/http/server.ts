@@ -113,6 +113,7 @@ export interface CreateApiServerOptions {
   telemetryIngestDeps?: TelemetryIngestHandlerDependencies;
   costDashboardDeps?: CostDashboardHandlerDependencies;
   rateLimiter?: OrganizationRateLimiter | undefined;
+  githubAppConfig?: GithubAppConfig | null | undefined;
 }
 
 export function createApiServer(
@@ -159,7 +160,12 @@ export function createApiServer(
       ? optionsOrWs.rateLimiter
       : getApiRateLimiter();
 
-  const githubAppConfig = loadGithubAppConfig();
+  const githubAppConfig =
+    optionsOrWs &&
+    "githubAppConfig" in optionsOrWs &&
+    optionsOrWs.githubAppConfig !== undefined
+      ? optionsOrWs.githubAppConfig
+      : loadGithubAppConfig();
   const allowedWebOrigins = loadAllowedWebOrigins();
 
   const server = http.createServer((req, res) => {
@@ -295,7 +301,15 @@ async function handleRequest(
 
   if (isGithubWebhookPath(path)) {
     if (method === "POST") {
-      await handleGithubWebhook(req, res, sendJson, githubWebhookDeps);
+      const effectiveWebhookDeps: GithubWebhookHandlerDependencies | undefined =
+        githubWebhookDeps?.getWebhookSecret !== undefined ||
+        githubAppConfig?.webhookSecret === undefined
+          ? githubWebhookDeps
+          : {
+              ...githubWebhookDeps,
+              getWebhookSecret: () => githubAppConfig.webhookSecret,
+            };
+      await handleGithubWebhook(req, res, sendJson, effectiveWebhookDeps);
       return;
     }
   }

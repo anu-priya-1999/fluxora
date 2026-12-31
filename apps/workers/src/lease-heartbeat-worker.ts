@@ -5,7 +5,7 @@ import {
   configurePool,
   JobLeaseLostError,
   renewJobLease,
-} from "@fluxora/db";
+} from "@fluxora/db/lease-heartbeat";
 
 export interface LeaseHeartbeatWorkerData {
   readonly jobId: string;

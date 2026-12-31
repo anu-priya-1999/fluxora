@@ -76,7 +76,11 @@ export async function handleGithubWebhook(
       }
 
       // 2. Verify signature
-      const getSecret = deps?.getWebhookSecret ?? loadGithubWebhookSecret;
+      const getSecret =
+        deps?.getWebhookSecret ??
+        (process.env.NODE_ENV?.trim().toLowerCase() === "production"
+          ? () => undefined
+          : loadGithubWebhookSecret);
       const secret = getSecret();
 
       if (secret === undefined || secret.trim().length === 0) {

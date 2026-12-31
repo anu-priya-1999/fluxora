@@ -14,6 +14,7 @@ import {
   type Job,
 } from "@fluxora/shared-types";
 
+import type { SecretsClient } from "@fluxora/infrastructure";
 import type { JobHandler, JobHandlerContext } from "../../handlers.ts";
 import { permanentIngestionError } from "../../ingest/errors.ts";
 import {
@@ -30,10 +31,17 @@ export interface ChatQueryJobDependencies {
   ): Promise<ChatQueryOrchestrationResult>;
 }
 
-export function createProductionChatQueryDependencies(): ChatQueryJobDependencies {
+export function createProductionChatQueryDependencies(options?: {
+  readonly secretsClient?: SecretsClient | undefined;
+}): ChatQueryJobDependencies {
   return {
-    async orchestrateChatQuery(options) {
-      return orchestrateChatQuery(options);
+    async orchestrateChatQuery(chatOptions) {
+      return orchestrateChatQuery(
+        chatOptions,
+        options?.secretsClient !== undefined
+          ? { secretsClient: options.secretsClient }
+          : undefined,
+      );
     },
   };
 }
