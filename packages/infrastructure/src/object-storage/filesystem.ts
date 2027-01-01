@@ -11,6 +11,12 @@ export class FilesystemObjectStorage implements ObjectStorageClient {
   private readonly rootDirectory: string;
 
   constructor(options: FilesystemObjectStorageOptions) {
+    if (process.env.NODE_ENV?.trim().toLowerCase() === "production") {
+      throw new Error(
+        "FilesystemObjectStorage is prohibited in NODE_ENV=production; use S3ObjectStorage with aws:kms.",
+      );
+    }
+
     if (!options.rootDirectory.trim()) {
       throw new Error("rootDirectory is required");
     }

@@ -8,7 +8,8 @@
     "./signals": "./src/signals.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@opentelemetry/api": "1.9.1",

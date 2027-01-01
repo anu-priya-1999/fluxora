@@ -291,6 +291,14 @@ describe("API .env protection & SecretsClient bootstrap", () => {
           }),
         /cannot start with FLUXORA_SERVICE_ROLE/,
       );
+      assert.throws(
+        () =>
+          establishApiServiceIdentity({
+            NODE_ENV: "production",
+            NODE_TLS_REJECT_UNAUTHORIZED: "0",
+          }),
+        /NODE_TLS_REJECT_UNAUTHORIZED=0 is prohibited in NODE_ENV=production/,
+      );
     } finally {
       if (prevRole === undefined) {
         delete process.env.FLUXORA_SERVICE_ROLE;

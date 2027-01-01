@@ -14,11 +14,15 @@ export function createApiRedisClient(
   env: NodeJS.ProcessEnv = process.env,
 ): RedisClient {
   const redisUrl = env.REDIS_URL?.trim();
+  const isProduction = env.NODE_ENV?.trim().toLowerCase() === "production";
   if (redisUrl && redisUrl.length > 0) {
-    return new RedisAdapter({ url: redisUrl });
+    return new RedisAdapter({
+      url: redisUrl,
+      requireTls: isProduction,
+    });
   }
 
-  if (env.NODE_ENV === "production") {
+  if (isProduction) {
     throw new Error(
       "REDIS_URL is required in production for shared per-organization rate limiting.",
     );

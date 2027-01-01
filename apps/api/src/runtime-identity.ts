@@ -1,10 +1,15 @@
+import { assertProductionTlsEnabled } from "@fluxora/infrastructure";
+
 /**
  * Establishes and verifies the API process service identity at the API composition root.
- * Fails closed if a worker pool or a conflicting service role is already set.
+ * Fails closed if a worker pool or a conflicting service role is already set,
+ * or if global TLS verification is disabled in production.
  */
 export function establishApiServiceIdentity(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
+  assertProductionTlsEnabled(env);
+
   const workerPool = env.FLUXORA_WORKER_POOL?.trim();
   if (workerPool) {
     throw new Error(

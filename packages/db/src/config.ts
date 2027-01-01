@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type pg from "pg";
 
 const DATABASE_URL_ENV = "DATABASE_URL";
@@ -7,6 +8,34 @@ const READ_REPLICA_DATABASE_URL_ENV = "READ_REPLICA_DATABASE_URL";
 const READ_REPLICA_MAX_POOL_SIZE_ENV = "READ_REPLICA_MAX_POOL_SIZE";
 const READ_REPLICA_CONNECTION_TIMEOUT_MS_ENV = "READ_REPLICA_CONNECTION_TIMEOUT_MS";
 const READ_REPLICA_IDLE_TIMEOUT_MS_ENV = "READ_REPLICA_IDLE_TIMEOUT_MS";
+const DATABASE_SSL_CA_ENV = "DATABASE_SSL_CA";
+const DATABASE_SSL_CA_PATH_ENV = "DATABASE_SSL_CA_PATH";
+const PGSSLROOTCERT_ENV = "PGSSLROOTCERT";
+const PGSSLMODE_ENV = "PGSSLMODE";
+
+const INSECURE_POSTGRES_SSLMODES = new Set([
+  "disable",
+  "allow",
+  "prefer",
+  "no-verify",
+]);
+const ALLOWED_TLS_POSTGRES_SSLMODES = new Set([
+  "require",
+  "verify-ca",
+  "verify-full",
+]);
+
+export class PostgresTlsConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PostgresTlsConfigurationError";
+  }
+}
+
+export interface PostgresSslConfig {
+  readonly rejectUnauthorized: true;
+  readonly ca?: string;
+}
 
 export const WORKER_POOL_NAMES = [
   "ingest",
@@ -50,6 +79,160 @@ export interface DatabaseUrlFallbackOptions {
   readonly allowDatabaseUrlFallback?: boolean;
 }
 
+function loadPostgresCaCertificate(env: NodeJS.ProcessEnv): string | undefined {
+  const inlineCa = env[DATABASE_SSL_CA_ENV];
+  if (inlineCa !== undefined) {
+    const normalized = inlineCa.replace(/\\n/g, "\n").trim();
+    if (normalized.length === 0 || !normalized.includes("BEGIN CERTIFICATE")) {
+      throw new PostgresTlsConfigurationError(
+        `${DATABASE_SSL_CA_ENV} must contain a valid PEM certificate.`,
+      );
+    }
+    return normalized;
+  }
+
+  const caPath =
+    env[DATABASE_SSL_CA_PATH_ENV]?.trim() || env[PGSSLROOTCERT_ENV]?.trim();
+  if (caPath !== undefined && caPath.length > 0) {
+    let pem: string;
+    try {
+      pem = readFileSync(caPath, "utf8").trim();
+    } catch {
+      throw new PostgresTlsConfigurationError(
+        "Configured PostgreSQL SSL CA certificate file could not be read.",
+      );
+    }
+    if (pem.length === 0 || !pem.includes("BEGIN CERTIFICATE")) {
+      throw new PostgresTlsConfigurationError(
+        "Configured PostgreSQL SSL CA certificate file does not contain a valid PEM certificate.",
+      );
+    }
+    return pem;
+  }
+
+  return undefined;
+}
+
+export function resolvePostgresSslOptions(
+  connectionString: string,
+  env: NodeJS.ProcessEnv = process.env,
+): PostgresSslConfig | undefined {
+  const trimmed = connectionString.trim();
+  if (trimmed.length === 0) {
+    throw new PostgresTlsConfigurationError(
+      "Database pool connection string must not be empty.",
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new PostgresTlsConfigurationError(
+      "Database connection string is not a valid PostgreSQL connection URL.",
+    );
+  }
+
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    throw new PostgresTlsConfigurationError(
+      "Database connection string must use a postgres:// or postgresql:// protocol.",
+    );
+  }
+
+  if (parsed.hostname.length === 0) {
+    throw new PostgresTlsConfigurationError(
+      "Database connection string must include a database hostname.",
+    );
+  }
+
+  const isProduction = env.NODE_ENV?.trim().toLowerCase() === "production";
+  const urlSslMode = parsed.searchParams.get("sslmode")?.trim().toLowerCase();
+  const envSslMode = env[PGSSLMODE_ENV]?.trim().toLowerCase();
+  const effectiveSslMode =
+    urlSslMode && urlSslMode.length > 0
+      ? urlSslMode
+      : envSslMode && envSslMode.length > 0
+        ? envSslMode
+        : undefined;
+  const sslParam = parsed.searchParams.get("ssl")?.trim().toLowerCase();
+  const rejectUnauthorizedParam = parsed.searchParams
+    .get("sslrejectunauthorized")
+    ?.trim()
+    .toLowerCase();
+
+  if (
+    rejectUnauthorizedParam === "false" ||
+    rejectUnauthorizedParam === "0" ||
+    effectiveSslMode === "no-verify"
+  ) {
+    throw new PostgresTlsConfigurationError(
+      "PostgreSQL certificate verification cannot be disabled.",
+    );
+  }
+
+  if (isProduction) {
+    if (env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() === "0") {
+      throw new PostgresTlsConfigurationError(
+        "NODE_TLS_REJECT_UNAUTHORIZED=0 is prohibited in NODE_ENV=production.",
+      );
+    }
+
+    if (sslParam === "false" || sslParam === "0") {
+      throw new PostgresTlsConfigurationError(
+        "PostgreSQL TLS cannot be disabled in NODE_ENV=production.",
+      );
+    }
+
+    if (
+      effectiveSslMode !== undefined &&
+      INSECURE_POSTGRES_SSLMODES.has(effectiveSslMode)
+    ) {
+      throw new PostgresTlsConfigurationError(
+        `PostgreSQL TLS cannot use insecure sslmode="${effectiveSslMode}" in NODE_ENV=production.`,
+      );
+    }
+
+    const explicitTls =
+      (effectiveSslMode !== undefined &&
+        ALLOWED_TLS_POSTGRES_SSLMODES.has(effectiveSslMode)) ||
+      sslParam === "true" ||
+      sslParam === "1";
+
+    if (!explicitTls) {
+      if (effectiveSslMode !== undefined) {
+        throw new PostgresTlsConfigurationError(
+          `Unsupported PostgreSQL sslmode="${effectiveSslMode}" in NODE_ENV=production.`,
+        );
+      }
+      throw new PostgresTlsConfigurationError(
+        "PostgreSQL connection URL must explicitly require TLS (e.g. sslmode=verify-full or sslmode=require) in NODE_ENV=production.",
+      );
+    }
+
+    const ca = loadPostgresCaCertificate(env);
+    return {
+      rejectUnauthorized: true,
+      ...(ca !== undefined ? { ca } : {}),
+    };
+  }
+
+  const wantsTlsInNonProd =
+    (effectiveSslMode !== undefined &&
+      ALLOWED_TLS_POSTGRES_SSLMODES.has(effectiveSslMode)) ||
+    sslParam === "true" ||
+    sslParam === "1";
+
+  if (wantsTlsInNonProd) {
+    const ca = loadPostgresCaCertificate(env);
+    return {
+      rejectUnauthorized: true,
+      ...(ca !== undefined ? { ca } : {}),
+    };
+  }
+
+  return undefined;
+}
+
 function validatePostgresUrl(rawUrl: string, envName: string): string {
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0) {
@@ -72,6 +255,8 @@ function validatePostgresUrl(rawUrl: string, envName: string): string {
   if (parsed.hostname.length === 0) {
     throw new Error(`${envName} must include a database hostname.`);
   }
+
+  resolvePostgresSslOptions(trimmed);
 
   return trimmed;
 }

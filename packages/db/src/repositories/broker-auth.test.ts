@@ -85,7 +85,7 @@ describe("Worker pool database configuration (unit)", () => {
     );
 
     process.env.WORKER_ANALYSIS_DATABASE_URL =
-      "postgresql://fluxora_worker_analysis:analysis_pw@localhost:5432/fluxora_dev";
+      "postgresql://fluxora_worker_analysis:analysis_pw@localhost:5432/fluxora_dev?sslmode=verify-full";
     assert.equal(
       getWorkerPoolDatabaseUrl("analysis"),
       process.env.WORKER_ANALYSIS_DATABASE_URL,

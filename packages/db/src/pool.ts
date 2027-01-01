@@ -11,6 +11,7 @@ import {
   getReadReplicaDatabaseUrl,
   getReadReplicaIdleTimeoutMs,
   getReadReplicaPoolMax,
+  resolvePostgresSslOptions,
 } from "./config.ts";
 
 let pool: pg.Pool | undefined;
@@ -74,9 +75,11 @@ export function createPool(connectionString: string): pg.Pool {
     throw new Error("Database pool connection string must not be empty.");
   }
 
+  const ssl = resolvePostgresSslOptions(trimmed);
   const createdPool = new pg.Pool({
     connectionString: trimmed,
     max: 10,
+    ...(ssl !== undefined ? { ssl } : {}),
   });
   attachPoolErrorListener(createdPool, "primary");
   return createdPool;
@@ -88,11 +91,13 @@ export function createReadReplicaPool(connectionString: string): pg.Pool {
     throw new Error("Read-replica pool connection string must not be empty.");
   }
 
+  const ssl = resolvePostgresSslOptions(trimmed);
   const createdPool = new pg.Pool({
     connectionString: trimmed,
     max: getReadReplicaPoolMax(),
     connectionTimeoutMillis: getReadReplicaConnectionTimeoutMs(),
     idleTimeoutMillis: getReadReplicaIdleTimeoutMs(),
+    ...(ssl !== undefined ? { ssl } : {}),
   });
   attachPoolErrorListener(createdPool, "replica");
   readReplicaPools.add(createdPool);

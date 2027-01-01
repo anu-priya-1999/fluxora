@@ -13,7 +13,11 @@ export {
   rateLimitKey,
 } from "./redis/keys.ts";
 
-export { RedisAdapter } from "./redis/node-redis.ts";
+export {
+  RedisAdapter,
+  RedisTlsConfigurationError,
+  validateRedisConnectionUrl,
+} from "./redis/node-redis.ts";
 
 export type {
   RedisAdapterOptions,
@@ -32,7 +36,12 @@ export type {
   FilesystemObjectStorageOptions,
 } from "./object-storage/filesystem.ts";
 
-export { S3ObjectStorage } from "./object-storage/s3.ts";
+export {
+  S3ConfigurationError,
+  S3ObjectStorage,
+} from "./object-storage/s3.ts";
+
+export { assertProductionTlsEnabled } from "./tls.ts";
 
 export type {
   S3ObjectStorageOptions,

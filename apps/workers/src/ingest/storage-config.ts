@@ -17,6 +17,7 @@ export interface S3ObjectStorageConfig {
   region: string;
   endpoint?: string;
   forcePathStyle: boolean;
+  kmsKeyId?: string;
 }
 
 export type ObjectStorageConfig =
@@ -26,6 +27,7 @@ export type ObjectStorageConfig =
 export function loadObjectStorageConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ObjectStorageConfig | null {
+  const isProduction = env.NODE_ENV?.trim().toLowerCase() === "production";
   const driver = (blankToUndefined(env.OBJECT_STORAGE_DRIVER) ?? "filesystem")
     .trim()
     .toLowerCase();
@@ -35,6 +37,12 @@ export function loadObjectStorageConfig(
   }
 
   if (driver === "filesystem") {
+    if (isProduction) {
+      throw new Error(
+        "OBJECT_STORAGE_DRIVER=filesystem is prohibited in NODE_ENV=production; configure s3.",
+      );
+    }
+
     const rootDirectory = blankToUndefined(env.OBJECT_STORAGE_ROOT);
     if (rootDirectory === undefined) {
       return null;
@@ -51,6 +59,28 @@ export function loadObjectStorageConfig(
 
   const endpoint = blankToUndefined(env.S3_ENDPOINT);
   const forcePathStyle = parseOptionalBoolean(env.S3_FORCE_PATH_STYLE);
+  const kmsKeyId =
+    blankToUndefined(env.S3_KMS_KEY_ID) ?? blankToUndefined(env.AWS_KMS_KEY_ID);
+
+  if (isProduction) {
+    if (kmsKeyId === undefined) {
+      throw new Error(
+        "S3_KMS_KEY_ID is required in NODE_ENV=production for aws:kms server-side encryption.",
+      );
+    }
+
+    if (endpoint !== undefined) {
+      let parsedEndpoint: URL;
+      try {
+        parsedEndpoint = new URL(endpoint);
+      } catch {
+        throw new Error("S3_ENDPOINT is not a valid URL.");
+      }
+      if (parsedEndpoint.protocol !== "https:") {
+        throw new Error("S3_ENDPOINT must use https:// in NODE_ENV=production.");
+      }
+    }
+  }
 
   return {
     driver: "s3",
@@ -58,6 +88,7 @@ export function loadObjectStorageConfig(
     region,
     ...(endpoint === undefined ? {} : { endpoint }),
     forcePathStyle: forcePathStyle ?? false,
+    ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
   };
 }
 
@@ -75,6 +106,7 @@ export function createObjectStorageClient(
     region: config.region,
     ...(config.endpoint === undefined ? {} : { endpoint: config.endpoint }),
     forcePathStyle: config.forcePathStyle,
+    ...(config.kmsKeyId === undefined ? {} : { kmsKeyId: config.kmsKeyId }),
   });
 }
 

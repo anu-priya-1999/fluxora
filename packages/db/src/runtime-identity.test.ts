@@ -63,7 +63,7 @@ describe("Runtime database identity configuration and pool isolation", () => {
     );
 
     process.env.WORKER_DATABASE_URL =
-      "postgresql://fluxora_worker:worker_secret@localhost:5432/fluxora_dev";
+      "postgresql://fluxora_worker:worker_secret@localhost:5432/fluxora_dev?sslmode=verify-full";
     assert.equal(getWorkerDatabaseUrl(), process.env.WORKER_DATABASE_URL);
   });
 

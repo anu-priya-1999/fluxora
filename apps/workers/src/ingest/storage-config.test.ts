@@ -53,3 +53,54 @@ test("loadObjectStorageConfig rejects an unknown driver", () => {
     /filesystem or s3/,
   );
 });
+
+test("Step 84: loadObjectStorageConfig fails closed in production for filesystem, missing KMS key, or http endpoint", () => {
+  assert.throws(
+    () =>
+      loadObjectStorageConfig({
+        NODE_ENV: "production",
+        OBJECT_STORAGE_DRIVER: "filesystem",
+        OBJECT_STORAGE_ROOT: "/tmp/fluxora",
+      }),
+    /filesystem is prohibited in NODE_ENV=production/,
+  );
+
+  assert.throws(
+    () =>
+      loadObjectStorageConfig({
+        NODE_ENV: "production",
+        OBJECT_STORAGE_DRIVER: "s3",
+        S3_BUCKET: "fluxora-prod-snapshots",
+        AWS_REGION: "us-east-1",
+      }),
+    /S3_KMS_KEY_ID is required in NODE_ENV=production/,
+  );
+
+  assert.throws(
+    () =>
+      loadObjectStorageConfig({
+        NODE_ENV: "production",
+        OBJECT_STORAGE_DRIVER: "s3",
+        S3_BUCKET: "fluxora-prod-snapshots",
+        AWS_REGION: "us-east-1",
+        S3_KMS_KEY_ID: "arn:aws:kms:us-east-1:123456789012:key/test-key",
+        S3_ENDPOINT: "http://minio.internal:9000",
+      }),
+    /S3_ENDPOINT must use https:\/\/ in NODE_ENV=production/,
+  );
+
+  const prodConfig = loadObjectStorageConfig({
+    NODE_ENV: "production",
+    OBJECT_STORAGE_DRIVER: "s3",
+    S3_BUCKET: "fluxora-prod-snapshots",
+    AWS_REGION: "us-east-1",
+    S3_KMS_KEY_ID: "arn:aws:kms:us-east-1:123456789012:key/test-key",
+  });
+  assert.deepEqual(prodConfig, {
+    driver: "s3",
+    bucket: "fluxora-prod-snapshots",
+    region: "us-east-1",
+    forcePathStyle: false,
+    kmsKeyId: "arn:aws:kms:us-east-1:123456789012:key/test-key",
+  });
+});

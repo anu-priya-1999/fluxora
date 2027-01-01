@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createClient, type RedisClientType } from "redis";
 
 import type {
@@ -19,24 +20,148 @@ end
 return {current, ttl}
 `;
 
+export class RedisTlsConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RedisTlsConfigurationError";
+  }
+}
+
 export interface RedisAdapterOptions {
   url: string;
+  ca?: string | Buffer | Array<string | Buffer> | undefined;
+  requireTls?: boolean | undefined;
+}
+
+function loadRedisCaFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const inlineCa = env.REDIS_TLS_CA;
+  if (inlineCa !== undefined) {
+    const normalized = inlineCa.replace(/\\n/g, "\n").trim();
+    if (normalized.length === 0 || !normalized.includes("BEGIN CERTIFICATE")) {
+      throw new RedisTlsConfigurationError(
+        "REDIS_TLS_CA must contain a valid PEM certificate.",
+      );
+    }
+    return normalized;
+  }
+
+  const caPath = env.REDIS_TLS_CA_PATH?.trim();
+  if (caPath !== undefined && caPath.length > 0) {
+    let pem: string;
+    try {
+      pem = readFileSync(caPath, "utf8").trim();
+    } catch {
+      throw new RedisTlsConfigurationError(
+        "Configured Redis TLS CA certificate file could not be read.",
+      );
+    }
+    if (pem.length === 0 || !pem.includes("BEGIN CERTIFICATE")) {
+      throw new RedisTlsConfigurationError(
+        "Configured Redis TLS CA certificate file does not contain a valid PEM certificate.",
+      );
+    }
+    return pem;
+  }
+
+  return undefined;
+}
+
+export function validateRedisConnectionUrl(
+  rawUrl: string,
+  options?: {
+    requireTls?: boolean | undefined;
+    env?: NodeJS.ProcessEnv | undefined;
+  },
+): { url: string; useTls: boolean } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new RedisTlsConfigurationError("Redis URL is required.");
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new RedisTlsConfigurationError("Redis URL is not a valid URL.");
+  }
+
+  if (parsed.protocol !== "redis:" && parsed.protocol !== "rediss:") {
+    throw new RedisTlsConfigurationError(
+      "Redis URL must use redis:// or rediss:// protocol.",
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new RedisTlsConfigurationError("Redis URL must include a hostname.");
+  }
+
+  const rejectUnauthorizedParam = parsed.searchParams
+    .get("rejectUnauthorized")
+    ?.trim()
+    .toLowerCase();
+  if (rejectUnauthorizedParam === "false" || rejectUnauthorizedParam === "0") {
+    throw new RedisTlsConfigurationError(
+      "Redis TLS certificate verification cannot be disabled.",
+    );
+  }
+
+  const env = options?.env ?? process.env;
+  const isProduction = env.NODE_ENV?.trim().toLowerCase() === "production";
+  if (isProduction && env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() === "0") {
+    throw new RedisTlsConfigurationError(
+      "NODE_TLS_REJECT_UNAUTHORIZED=0 is prohibited in NODE_ENV=production.",
+    );
+  }
+  const requireTls = isProduction || options?.requireTls === true;
+  const useTls = parsed.protocol === "rediss:";
+
+  if (requireTls && !useTls) {
+    throw new RedisTlsConfigurationError(
+      "Redis TLS (rediss://) is required in production.",
+    );
+  }
+
+  return { url: trimmed, useTls };
 }
 
 export class RedisAdapter implements RedisClient {
   private readonly client: RedisClientType;
 
   constructor(options: RedisAdapterOptions) {
-    if (!options.url.trim()) {
-      throw new Error("Redis URL is required");
-    }
+    const validated = validateRedisConnectionUrl(options.url, {
+      requireTls: options.requireTls,
+    });
+    const ca = options.ca ?? (validated.useTls ? loadRedisCaFromEnv() : undefined);
 
     this.client = createClient({
-      url: options.url,
+      url: validated.url,
+      ...(validated.useTls
+        ? {
+            socket: {
+              tls: true,
+              rejectUnauthorized: true,
+              ...(ca !== undefined ? { ca } : {}),
+            },
+          }
+        : {}),
     });
 
-    this.client.on("error", (error) => {
-      console.error("[redis] client error", error);
+    this.client.on("error", (error: unknown) => {
+      const errorName =
+        error instanceof Error && error.name.trim().length > 0
+          ? error.name.trim()
+          : "UnknownError";
+      const rawCode =
+        typeof error === "object" && error !== null
+          ? (error as { code?: unknown }).code
+          : undefined;
+      const errorCode =
+        typeof rawCode === "string" && rawCode.trim().length > 0
+          ? rawCode.trim()
+          : "unknown";
+      console.error("[redis] client error", { errorName, errorCode });
     });
   }
 

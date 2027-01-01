@@ -4,7 +4,7 @@ import { test } from "vitest";
 
 import type { GithubInstallation } from "@fluxora/shared-types";
 
-import { loadGithubAppConfig, normalizePrivateKeyPem } from "./config.ts";
+import { githubApiBaseUrl, loadGithubAppConfig, normalizePrivateKeyPem } from "./config.ts";
 import {
   completeInstallation,
   GithubAppMisconfiguredError,
@@ -195,6 +195,54 @@ test("GitHub App config treats blank values as unset and rejects a non-pem", () 
   });
   assert.equal(loaded?.apiBaseUrl, "https://api.github.com");
   assert.equal(loaded?.privateKeyPem.includes("BEGIN"), true);
+
+  assert.throws(
+    () =>
+      githubApiBaseUrl("http://localhost:8080", { NODE_ENV: "production" }),
+    /must use https:\/\/ in NODE_ENV=production/,
+  );
+  for (const insecureUrl of [
+    "http://github.enterprise.internal",
+    "http://api.github.com",
+    "http://10.0.0.5:8080",
+    "http://[::1]:8080",
+    "ftp://api.github.com",
+  ]) {
+    assert.throws(
+      () => githubApiBaseUrl(insecureUrl, { NODE_ENV: "production" }),
+      /must use https:\/\/ in NODE_ENV=production/,
+    );
+  }
+  assert.equal(
+    githubApiBaseUrl("https://github.enterprise.internal/api/v3", {
+      NODE_ENV: "production",
+    }),
+    "https://github.enterprise.internal",
+  );
+  assert.equal(
+    githubApiBaseUrl("https://ghe.corp.local:8443", {
+      NODE_ENV: "production",
+    }),
+    "https://ghe.corp.local:8443",
+  );
+  assert.throws(
+    () =>
+      githubApiBaseUrl("https://user:pass@github.enterprise.internal", {
+        NODE_ENV: "production",
+      }),
+    /must not include credentials/,
+  );
+  assert.equal(
+    githubApiBaseUrl("http://localhost:8080", { NODE_ENV: "development" }),
+    "http://localhost:8080",
+  );
+  assert.throws(
+    () =>
+      githubApiBaseUrl("http://github.enterprise.internal", {
+        NODE_ENV: "development",
+      }),
+    /must use https, or http on localhost/,
+  );
 });
 
 test("installation ids stay strings and reject JSON numbers", () => {

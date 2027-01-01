@@ -1,3 +1,4 @@
+import { assertProductionTlsEnabled } from "@fluxora/infrastructure";
 import {
   CHAT_QUERY_JOB_TYPE,
   PULL_REQUEST_IMPACT_ANALYSIS_JOB_TYPE,
@@ -122,6 +123,8 @@ export function establishWorkerServiceIdentity(
   workerPool: WorkerPool,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
+  assertProductionTlsEnabled(env);
+
   const expectedRole = `worker-${workerPool}`;
   const existingRole = env.FLUXORA_SERVICE_ROLE?.trim().toLowerCase();
   if (existingRole && existingRole !== expectedRole) {

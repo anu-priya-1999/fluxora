@@ -82,7 +82,7 @@ export async function loadGithubAppConfigFromSecrets(
   return {
     appId,
     privateKeyPem,
-    apiBaseUrl: githubApiBaseUrl(env.GITHUB_API_BASE_URL),
+    apiBaseUrl: githubApiBaseUrl(env.GITHUB_API_BASE_URL, env),
   };
 }
 
@@ -134,7 +134,7 @@ export function loadGithubAppConfig(
   return {
     appId,
     privateKeyPem,
-    apiBaseUrl: githubApiBaseUrl(env.GITHUB_API_BASE_URL),
+    apiBaseUrl: githubApiBaseUrl(env.GITHUB_API_BASE_URL, env),
   };
 }
 
@@ -204,7 +204,10 @@ function readPrivateKeyFile(filePath: string): string {
   }
 }
 
-export function githubApiBaseUrl(value: string | undefined): string {
+export function githubApiBaseUrl(
+  value: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   const raw = blankToUndefined(value) ?? "https://api.github.com";
   let url: URL;
 
@@ -218,14 +221,17 @@ export function githubApiBaseUrl(value: string | undefined): string {
     throw new Error("GITHUB_API_BASE_URL must not include credentials.");
   }
 
+  const isProduction = env.NODE_ENV?.trim().toLowerCase() === "production";
   const local =
     url.hostname === "localhost" || url.hostname === "127.0.0.1";
   const allowed =
-    url.protocol === "https:" || (url.protocol === "http:" && local);
+    url.protocol === "https:" || (!isProduction && url.protocol === "http:" && local);
 
   if (!allowed) {
     throw new Error(
-      "GITHUB_API_BASE_URL must use https, or http on localhost.",
+      isProduction
+        ? "GITHUB_API_BASE_URL must use https:// in NODE_ENV=production."
+        : "GITHUB_API_BASE_URL must use https, or http on localhost.",
     );
   }
 

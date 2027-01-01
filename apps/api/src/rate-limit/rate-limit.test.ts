@@ -104,6 +104,23 @@ describe("Per-Organization Rate Limiting (Step 76)", () => {
     );
   });
 
+  test("Step 84: createApiRedisClient rejects non-TLS redis:// URL in production without leaking secrets", () => {
+    assert.throws(
+      () =>
+        createApiRedisClient({
+          NODE_ENV: "production",
+          REDIS_URL: "redis://:super_secret_redis_pw@valkey.internal:6379",
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /rediss:\/\//);
+        assert.ok(!err.message.includes("super_secret_redis_pw"));
+        assert.ok(!err.message.includes("valkey.internal"));
+        return true;
+      },
+    );
+  });
+
   test("loadRateLimitConfig parses environment overrides and rejects invalid values", () => {
     const config = loadRateLimitConfig({
       FLUXORA_RATE_LIMIT_CHAT_QUERY_MAX: "5",

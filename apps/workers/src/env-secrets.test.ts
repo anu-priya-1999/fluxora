@@ -260,7 +260,14 @@ describe("Worker .env protection, SecretsClient & analysis pool exclusion", () =
 
     // Production ingest & pull-request dependencies without SecretsClient fail closed on use
     const ingestDeps = createProductionIngestDependencies({
-      env: { NODE_ENV: "production", GITHUB_APP_ID: "54321" },
+      env: {
+        NODE_ENV: "production",
+        GITHUB_APP_ID: "54321",
+        OBJECT_STORAGE_DRIVER: "s3",
+        S3_BUCKET: "fluxora-prod-snapshots",
+        AWS_REGION: "us-east-1",
+        S3_KMS_KEY_ID: "arn:aws:kms:us-east-1:123456789012:key/test-key",
+      },
     });
     await assert.rejects(
       () => ingestDeps.github.mintInstallationToken("123"),
@@ -319,6 +326,14 @@ describe("Worker .env protection, SecretsClient & analysis pool exclusion", () =
             FLUXORA_SERVICE_ROLE: "api",
           }),
         /cannot start with FLUXORA_SERVICE_ROLE/,
+      );
+      assert.throws(
+        () =>
+          establishWorkerServiceIdentity("ingest", {
+            NODE_ENV: "production",
+            NODE_TLS_REJECT_UNAUTHORIZED: "0",
+          }),
+        /NODE_TLS_REJECT_UNAUTHORIZED=0 is prohibited in NODE_ENV=production/,
       );
     } finally {
       if (prevRole === undefined) {

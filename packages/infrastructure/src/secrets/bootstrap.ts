@@ -4,6 +4,7 @@ import type { SecretsClient } from "./client.ts";
 import { EnvSecretsProvider } from "./env.ts";
 import { SecretsAccessDeniedError, SecretsBootstrapError } from "./errors.ts";
 import { ScopedSecretsClient } from "./scoped.ts";
+import { assertProductionTlsEnabled } from "../tls.ts";
 
 export { SecretsAccessDeniedError, SecretsBootstrapError } from "./errors.ts";
 
@@ -97,6 +98,7 @@ function resolveRuntimeSecretsScope(): SecretsRuntimeScope {
 export function bootstrapSecretsClient(
   options: SecretsBootstrapOptions = {},
 ): ScopedSecretsClient {
+  assertProductionTlsEnabled(process.env);
   const scope = resolveRuntimeSecretsScope();
   const isProduction =
     process.env.NODE_ENV?.trim().toLowerCase() === "production";
