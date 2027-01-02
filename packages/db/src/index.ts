@@ -35,12 +35,18 @@ export {
   configureReadReplicaPool,
   createPool,
   createReadReplicaPool,
+  DEFAULT_REPLICA_HEALTH_MONITOR_INTERVAL_MS,
+  DEFAULT_REPLICA_HEALTH_MONITOR_TIMEOUT_MS,
   getConfiguredPoolUrl,
   getConfiguredReadReplicaPoolUrl,
   getPool,
   getReadReplicaPool,
   hasReadReplicaPool,
   ReplicaWriteForbiddenError,
+  startReadReplicaHealthMonitor,
+  stopReadReplicaHealthMonitor,
+  type ReadReplicaHealthMonitorHandle,
+  type ReadReplicaHealthMonitorOptions,
   type ReadReplicaHealthStatus,
 } from "./pool.ts";
 export {
@@ -147,4 +153,14 @@ export * from "./repositories/telemetry-correlation.ts";
 export * from "./repositories/runtime-enrichment.ts";
 export * from "./repositories/outbox-replay.ts";
 export * from "./repositories/broker-auth.ts";
+export {
+  DEFAULT_JOB_QUEUE_MONITOR_INTERVAL_MS,
+  DEFAULT_JOB_QUEUE_MONITOR_TIMEOUT_MS,
+  getJobQueueMetrics,
+  startJobQueueMonitor,
+  stopJobQueueMonitor,
+  type JobQueueMetricRow,
+  type JobQueueMonitorHandle,
+  type JobQueueMonitorOptions,
+} from "./queue-monitor.ts";
 

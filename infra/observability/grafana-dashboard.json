@@ -1,0 +1,212 @@
+{
+  "uid": "fluxora-operational-overview",
+  "title": "Fluxora Operational Telemetry Overview",
+  "description": "Pre-AWS operational dashboard aligned with packages/observability/src/signals.ts and infra/observability/otel-collector-config.yaml (add_metric_suffixes: false).",
+  "tags": ["fluxora", "observability", "step-86"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "API HTTP 5xx Error Rate (%)",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 0, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * (sum(rate(fluxora_http_server_requests{http_response_status_class=\"5xx\"}[5m])) or vector(0)) / clamp_min(sum(rate(fluxora_http_server_requests[5m])), 1e-9)",
+          "legendFormat": "5xx %"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "API Route Availability by Route Group (%)",
+      "type": "timeseries",
+      "gridPos": { "x": 8, "y": 0, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * (1 - ((sum by (http_route_group) (rate(fluxora_http_server_requests{http_response_status_class=\"5xx\"}[5m])) or 0 * sum by (http_route_group) (rate(fluxora_http_server_requests[5m]))) / clamp_min(sum by (http_route_group) (rate(fluxora_http_server_requests[5m])), 1e-9)))",
+          "legendFormat": "{{http_route_group}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "API HTTP Request Duration p95 (ms)",
+      "type": "timeseries",
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, http_route_group) (rate(fluxora_http_server_duration_bucket[5m])))",
+          "legendFormat": "{{http_route_group}} p95"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Job Queue Depth by Type & Status",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 8, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job_type, job_status) (fluxora_jobs_queue_depth)",
+          "legendFormat": "{{job_type}} ({{job_status}})"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Oldest Pending Job Age (s)",
+      "type": "timeseries",
+      "gridPos": { "x": 8, "y": 8, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (job_type) (fluxora_jobs_queue_oldest_pending_age)",
+          "legendFormat": "{{job_type}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Worker Job Outcomes & Lease Loss",
+      "type": "timeseries",
+      "gridPos": { "x": 16, "y": 8, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job_type, job_outcome) (rate(fluxora_worker_jobs[5m]))",
+          "legendFormat": "{{job_type}} - {{job_outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (job_type, worker_pool) (rate(fluxora_worker_lease_lost[5m]))",
+          "legendFormat": "lease_lost {{job_type}} ({{worker_pool}})"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Read-Replica Availability & Lag (ms)",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 16, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(fluxora_db_replica_up{configured=\"true\"})",
+          "legendFormat": "replica_up"
+        },
+        {
+          "refId": "B",
+          "expr": "max(fluxora_db_replica_lag_ms)",
+          "legendFormat": "lag_ms"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Database Pool Acquire & Query Latency p95 (ms)",
+      "type": "timeseries",
+      "gridPos": { "x": 8, "y": 16, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(fluxora_db_pool_acquire_latency_bucket[5m])))",
+          "legendFormat": "pool acquire {{mode}} p95"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, target) (rate(fluxora_db_query_latency_bucket[5m])))",
+          "legendFormat": "query {{target}} p95"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Database Routing Errors & Replica Fallbacks",
+      "type": "timeseries",
+      "gridPos": { "x": 16, "y": 16, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (target) (rate(fluxora_db_routing_errors{error_type!~\"^(aborted|AbortError)$\",reason!~\"^(aborted|AbortError)$\"}[5m]))",
+          "legendFormat": "routing_errors ({{target}})"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (reason) (rate(fluxora_db_replica_fallbacks[5m]))",
+          "legendFormat": "fallbacks ({{reason}})"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Redis Operations & Errors",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 24, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (redis_operation, outcome) (rate(fluxora_redis_operations[5m]))",
+          "legendFormat": "{{redis_operation}} ({{outcome}})"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (redis_operation, error_type) (rate(fluxora_redis_errors[5m]))",
+          "legendFormat": "error {{redis_operation}} ({{error_type}})"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "S3 Operations & Errors",
+      "type": "timeseries",
+      "gridPos": { "x": 8, "y": 24, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (s3_operation, outcome) (rate(fluxora_s3_operations[5m]))",
+          "legendFormat": "{{s3_operation}} ({{outcome}})"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (s3_operation, error_type) (rate(fluxora_s3_errors[5m]))",
+          "legendFormat": "error {{s3_operation}} ({{error_type}})"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Rate Limiter & AI Gateway Overview",
+      "type": "timeseries",
+      "gridPos": { "x": 16, "y": 24, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (rate_limit_outcome) (rate(fluxora_rate_limit_decisions[5m]))",
+          "legendFormat": "rate_limit ({{rate_limit_outcome}})"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (ai_outcome) (rate(fluxora_ai_gateway_requests{ai_is_mock=\"false\"}[5m]))",
+          "legendFormat": "ai_gateway ({{ai_outcome}})"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(fluxora_ai_fallback_executions[5m]))",
+          "legendFormat": "ai_deterministic_fallback"
+        }
+      ]
+    }
+  ]
+}

@@ -187,6 +187,9 @@ importers:
       '@aws-sdk/client-secrets-manager':
         specifier: ^3.1141.0
         version: 3.1141.0
+      '@fluxora/observability':
+        specifier: workspace:*
+        version: link:../observability
       redis:
         specifier: ^6.2.1
         version: 6.2.1(@opentelemetry/api@1.9.1)

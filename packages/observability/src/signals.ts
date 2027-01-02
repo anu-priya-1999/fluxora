@@ -3,6 +3,7 @@ import {
   trace,
   type Attributes,
   type Counter,
+  type Gauge,
   type Histogram,
 } from "@opentelemetry/api";
 
@@ -313,6 +314,376 @@ export function recordRateLimitDecision(
     "rate_limit.policy": policy,
     "rate_limit.outcome": outcome,
   });
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Server Operational Telemetry (Phase 12 - Step 86)
+// ---------------------------------------------------------------------------
+
+export type HttpRouteGroup =
+  | "health"
+  | "telemetry_dummy"
+  | "auth"
+  | "graph_query"
+  | "github_installation"
+  | "repository_connect"
+  | "github_webhook"
+  | "impact_analysis"
+  | "ai_analysis"
+  | "simulation"
+  | "chat_query"
+  | "telemetry_ingest"
+  | "costs"
+  | "other";
+
+export type HttpStatusClass = "2xx" | "3xx" | "4xx" | "5xx" | "other";
+
+const ALLOWED_HTTP_METHODS = new Set([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+  "HEAD",
+]);
+
+function normalizeHttpMethod(method: string): string {
+  const upper = method.trim().toUpperCase();
+  return ALLOWED_HTTP_METHODS.has(upper) ? upper : "OTHER";
+}
+
+export function classifyHttpStatusClass(statusCode: number): HttpStatusClass {
+  if (statusCode >= 200 && statusCode < 300) {
+    return "2xx";
+  }
+  if (statusCode >= 300 && statusCode < 400) {
+    return "3xx";
+  }
+  if (statusCode >= 400 && statusCode < 500) {
+    return "4xx";
+  }
+  if (statusCode >= 500 && statusCode < 600) {
+    return "5xx";
+  }
+  return "other";
+}
+
+const httpServerRequestsCounter: Counter = meter.createCounter(
+  "fluxora.http.server.requests",
+  {
+    description:
+      "Total completed HTTP server requests by bounded route group, method, and status class.",
+    unit: "{request}",
+  },
+);
+
+const httpServerDurationHistogram: Histogram = meter.createHistogram(
+  "fluxora.http.server.duration",
+  {
+    description:
+      "HTTP server request duration in milliseconds by bounded route group, method, and status class.",
+    unit: "ms",
+  },
+);
+
+export function recordHttpServerRequest(
+  durationMs: number,
+  options: {
+    routeGroup: HttpRouteGroup;
+    method: string;
+    statusCode: number;
+  },
+): void {
+  const attributes: Attributes = {
+    "http.route_group": options.routeGroup,
+    "http.request.method": normalizeHttpMethod(options.method),
+    "http.response.status_class": classifyHttpStatusClass(options.statusCode),
+  };
+  httpServerRequestsCounter.add(1, attributes);
+  if (Number.isFinite(durationMs) && durationMs >= 0) {
+    httpServerDurationHistogram.record(durationMs, attributes);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Read-Replica Health & Lag Instruments (Phase 12 - Step 86)
+// ---------------------------------------------------------------------------
+
+const dbReplicaUpGauge: Gauge = meter.createGauge("fluxora.db.replica.up", {
+  description: "Current read-replica availability (1 = available, 0 = unavailable).",
+  unit: "1",
+});
+
+const dbReplicaLagMsGauge: Gauge = meter.createGauge(
+  "fluxora.db.replica.lag_ms",
+  {
+    description: "Measured PostgreSQL read-replica replay lag in milliseconds.",
+    unit: "ms",
+  },
+);
+
+const dbReplicaHealthCheckLatencyHistogram: Histogram = meter.createHistogram(
+  "fluxora.db.replica.health_check.latency",
+  {
+    description: "Latency of read-replica health checks in milliseconds.",
+    unit: "ms",
+  },
+);
+
+export function recordDbReplicaHealthState(status: {
+  configured: boolean;
+  available: boolean;
+  latencyMs: number;
+  inRecovery?: boolean | undefined;
+  lagMs?: number | null | undefined;
+}): void {
+  dbReplicaUpGauge.record(status.available ? 1 : 0, {
+    configured: status.configured,
+  });
+
+  if (Number.isFinite(status.latencyMs) && status.latencyMs >= 0) {
+    dbReplicaHealthCheckLatencyHistogram.record(status.latencyMs, {
+      configured: status.configured,
+      available: status.available,
+    });
+  }
+
+  if (
+    status.available &&
+    status.lagMs !== null &&
+    status.lagMs !== undefined &&
+    Number.isFinite(status.lagMs) &&
+    status.lagMs >= 0
+  ) {
+    dbReplicaLagMsGauge.record(status.lagMs, {
+      in_recovery: Boolean(status.inRecovery),
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PostgreSQL Job Queue Instruments (Phase 12 - Step 86)
+// ---------------------------------------------------------------------------
+
+const jobQueueDepthGauge: Gauge = meter.createGauge(
+  "fluxora.jobs.queue.depth",
+  {
+    description: "Current job queue depth grouped by bounded job type and status.",
+    unit: "{job}",
+  },
+);
+
+const jobQueueOldestPendingAgeGauge: Gauge = meter.createGauge(
+  "fluxora.jobs.queue.oldest_pending_age",
+  {
+    description: "Age in seconds of the oldest pending job per bounded job type.",
+    unit: "s",
+  },
+);
+
+const jobQueueMonitorErrorsCounter: Counter = meter.createCounter(
+  "fluxora.jobs.queue.monitor.errors",
+  {
+    description: "Total errors encountered while polling PostgreSQL job queue metrics.",
+    unit: "{error}",
+  },
+);
+
+export function recordJobQueueDepth(
+  depth: number,
+  attributes: { jobType: string; status: string },
+): void {
+  if (Number.isFinite(depth) && depth >= 0) {
+    jobQueueDepthGauge.record(depth, {
+      "job.type": attributes.jobType,
+      "job.status": attributes.status,
+    });
+  }
+}
+
+export function recordJobQueueOldestPendingAge(
+  ageSeconds: number,
+  attributes: { jobType: string },
+): void {
+  if (Number.isFinite(ageSeconds) && ageSeconds >= 0) {
+    jobQueueOldestPendingAgeGauge.record(ageSeconds, {
+      "job.type": attributes.jobType,
+    });
+  }
+}
+
+export function recordJobQueueMonitorError(errorType: string): void {
+  jobQueueMonitorErrorsCounter.add(1, {
+    error_type: errorType.trim() || "UnknownError",
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Worker Execution & Lease-Loss Instruments (Phase 12 - Step 86)
+// ---------------------------------------------------------------------------
+
+export type WorkerJobOutcome =
+  | "completed"
+  | "retried"
+  | "failed"
+  | "lease_lost"
+  | "heartbeat_unavailable"
+  | "completion_error";
+
+const workerJobsCounter: Counter = meter.createCounter("fluxora.worker.jobs", {
+  description: "Total worker job executions by bounded job type, pool, and outcome.",
+  unit: "{job}",
+});
+
+const workerJobDurationHistogram: Histogram = meter.createHistogram(
+  "fluxora.worker.job.duration",
+  {
+    description: "Worker job execution duration in milliseconds.",
+    unit: "ms",
+  },
+);
+
+const workerLeaseLostCounter: Counter = meter.createCounter(
+  "fluxora.worker.lease_lost",
+  {
+    description: "Total worker job lease-loss events by bounded job type and pool.",
+    unit: "{event}",
+  },
+);
+
+export function recordWorkerJobOutcome(
+  durationMs: number,
+  attributes: {
+    jobType: string;
+    workerPool: string;
+    outcome: WorkerJobOutcome;
+  },
+): void {
+  const labels: Attributes = {
+    "job.type": attributes.jobType,
+    "worker.pool": attributes.workerPool,
+    "job.outcome": attributes.outcome,
+  };
+  workerJobsCounter.add(1, labels);
+  if (Number.isFinite(durationMs) && durationMs >= 0) {
+    workerJobDurationHistogram.record(durationMs, labels);
+  }
+}
+
+export function recordWorkerLeaseLost(attributes: {
+  jobType: string;
+  workerPool: string;
+}): void {
+  workerLeaseLostCounter.add(1, {
+    "job.type": attributes.jobType,
+    "worker.pool": attributes.workerPool,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Redis & S3 Adapter Instruments (Phase 12 - Step 86)
+// ---------------------------------------------------------------------------
+
+export type RedisOperationName =
+  | "get"
+  | "set"
+  | "delete"
+  | "set_if_absent"
+  | "increment"
+  | "increment_with_window"
+  | "expire"
+  | "ping";
+
+export type S3OperationName = "put" | "get" | "exists" | "delete";
+
+const redisOperationsCounter: Counter = meter.createCounter(
+  "fluxora.redis.operations",
+  {
+    description: "Total Redis adapter operations by operation and outcome.",
+    unit: "{operation}",
+  },
+);
+
+const redisOperationLatencyHistogram: Histogram = meter.createHistogram(
+  "fluxora.redis.operation.latency",
+  {
+    description: "Redis adapter operation latency in milliseconds.",
+    unit: "ms",
+  },
+);
+
+const redisErrorsCounter: Counter = meter.createCounter(
+  "fluxora.redis.errors",
+  {
+    description: "Total Redis adapter errors by operation and bounded error type.",
+    unit: "{error}",
+  },
+);
+
+export function recordRedisOperation(
+  operation: RedisOperationName,
+  outcome: "success" | "error",
+  latencyMs: number,
+  errorType?: string,
+): void {
+  const labels: Attributes = {
+    "redis.operation": operation,
+    outcome,
+  };
+  redisOperationsCounter.add(1, labels);
+  if (Number.isFinite(latencyMs) && latencyMs >= 0) {
+    redisOperationLatencyHistogram.record(latencyMs, labels);
+  }
+  if (outcome === "error") {
+    redisErrorsCounter.add(1, {
+      "redis.operation": operation,
+      error_type: errorType?.trim() || "UnknownError",
+    });
+  }
+}
+
+const s3OperationsCounter: Counter = meter.createCounter(
+  "fluxora.s3.operations",
+  {
+    description: "Total S3 object storage operations by operation and outcome.",
+    unit: "{operation}",
+  },
+);
+
+const s3OperationLatencyHistogram: Histogram = meter.createHistogram(
+  "fluxora.s3.operation.latency",
+  {
+    description: "S3 object storage operation latency in milliseconds.",
+    unit: "ms",
+  },
+);
+
+const s3ErrorsCounter: Counter = meter.createCounter("fluxora.s3.errors", {
+  description: "Total S3 object storage errors by operation and bounded error type.",
+  unit: "{error}",
+});
+
+export function recordS3Operation(
+  operation: S3OperationName,
+  outcome: "success" | "not_found" | "error",
+  latencyMs: number,
+  errorType?: string,
+): void {
+  const labels: Attributes = {
+    "s3.operation": operation,
+    outcome,
+  };
+  s3OperationsCounter.add(1, labels);
+  if (Number.isFinite(latencyMs) && latencyMs >= 0) {
+    s3OperationLatencyHistogram.record(latencyMs, labels);
+  }
+  if (outcome === "error") {
+    s3ErrorsCounter.add(1, {
+      "s3.operation": operation,
+      error_type: errorType?.trim() || "UnknownError",
+    });
+  }
 }
 
 export { tracer, meter, logger };

@@ -1,0 +1,66 @@
+# Fluxora OpenTelemetry Collector Configuration (Pre-AWS Local / Reference)
+# Aligned with packages/observability/src/sdk.ts (OTLP/HTTP on :4318, OTLP/gRPC on :4317)
+# and docs/operations/on-call-alerting.md.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  batch:
+    send_batch_size: 1024
+    timeout: 5s
+
+  attributes/drop_high_cardinality:
+    actions:
+      - key: organizationId
+        action: delete
+      - key: organization_id
+        action: delete
+      - key: userId
+        action: delete
+      - key: user_id
+        action: delete
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    add_metric_suffixes: false
+    resource_to_telemetry_conversion:
+      enabled: true
+
+  debug:
+    verbosity: basic
+
+service:
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      address: 0.0.0.0:8888
+
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/drop_high_cardinality, batch]
+      exporters: [prometheus]
+
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]
+
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]

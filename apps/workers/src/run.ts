@@ -5,6 +5,8 @@ import {
   configurePool,
   getPool,
   getWorkerPoolDatabaseUrl,
+  hasReadReplicaPool,
+  startReadReplicaHealthMonitor,
   verifyWorkerDatabaseIdentity,
 } from "@fluxora/db";
 import { bootstrapSecretsClient } from "@fluxora/infrastructure";
@@ -60,6 +62,10 @@ const worker = new JobWorker({
 
 await verifyWorkerDatabaseIdentity(getPool(), workerPool);
 
+const replicaHealthMonitor = hasReadReplicaPool()
+  ? startReadReplicaHealthMonitor()
+  : undefined;
+
 const shutdown = new AbortController();
 
 const healthPort = resolveWorkerHealthPort();
@@ -88,7 +94,10 @@ const stop = createWorkerShutdownHandler({
   ...(healthServer !== undefined
     ? { closeHealthServer: () => healthServer.close() }
     : {}),
-  closePool,
+  closePool: async () => {
+    await replicaHealthMonitor?.stop();
+    await closePool();
+  },
   ...(secretsClient !== undefined
     ? { closeSecretsClient: () => secretsClient.close() }
     : {}),

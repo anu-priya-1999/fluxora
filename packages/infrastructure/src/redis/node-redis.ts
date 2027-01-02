@@ -1,11 +1,28 @@
 import { readFileSync } from "node:fs";
 import { createClient, type RedisClientType } from "redis";
+import {
+  recordRedisOperation,
+  type RedisOperationName,
+} from "@fluxora/observability/signals";
 
 import type {
   RedisClient,
   RedisRateLimitIncrementResult,
   RedisSetOptions,
 } from "./client.ts";
+
+function classifyRedisError(error: unknown): string {
+  if (error && typeof error === "object") {
+    const candidate = error as { code?: unknown; name?: unknown };
+    if (typeof candidate.code === "string" && candidate.code.trim().length > 0) {
+      return candidate.code.trim();
+    }
+    if (typeof candidate.name === "string" && candidate.name.trim().length > 0) {
+      return candidate.name.trim();
+    }
+  }
+  return "UnknownError";
+}
 
 const RATE_LIMIT_INCREMENT_LUA = `
 local current = redis.call('INCR', KEYS[1])
@@ -171,9 +188,31 @@ export class RedisAdapter implements RedisClient {
     }
   }
 
+  private async executeMeasured<T>(
+    operation: RedisOperationName,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const startedAt = performance.now();
+    try {
+      const result = await fn();
+      recordRedisOperation(operation, "success", performance.now() - startedAt);
+      return result;
+    } catch (error) {
+      recordRedisOperation(
+        operation,
+        "error",
+        performance.now() - startedAt,
+        classifyRedisError(error),
+      );
+      throw error;
+    }
+  }
+
   async get(key: string): Promise<string | null> {
-    await this.ensureConnected();
-    return this.client.get(key);
+    return this.executeMeasured("get", async () => {
+      await this.ensureConnected();
+      return this.client.get(key);
+    });
   }
 
   async set(
@@ -181,17 +220,23 @@ export class RedisAdapter implements RedisClient {
     value: string,
     options?: RedisSetOptions,
   ): Promise<void> {
-    await this.ensureConnected();
+    await this.executeMeasured("set", async () => {
+      await this.ensureConnected();
 
-    await this.client.set(key, value, {
-      ...(options?.ttlSeconds !== undefined ? { EX: options.ttlSeconds } : {}),
+      await this.client.set(key, value, {
+        ...(options?.ttlSeconds !== undefined
+          ? { EX: options.ttlSeconds }
+          : {}),
+      });
     });
   }
 
   async delete(key: string): Promise<boolean> {
-    await this.ensureConnected();
-    const result = await this.client.del(key);
-    return result > 0;
+    return this.executeMeasured("delete", async () => {
+      await this.ensureConnected();
+      const result = await this.client.del(key);
+      return result > 0;
+    });
   }
 
   async setIfAbsent(
@@ -199,19 +244,25 @@ export class RedisAdapter implements RedisClient {
     value: string,
     options?: RedisSetOptions,
   ): Promise<boolean> {
-    await this.ensureConnected();
+    return this.executeMeasured("set_if_absent", async () => {
+      await this.ensureConnected();
 
-    const result = await this.client.set(key, value, {
-      NX: true,
-      ...(options?.ttlSeconds !== undefined ? { EX: options.ttlSeconds } : {}),
+      const result = await this.client.set(key, value, {
+        NX: true,
+        ...(options?.ttlSeconds !== undefined
+          ? { EX: options.ttlSeconds }
+          : {}),
+      });
+
+      return result === "OK";
     });
-
-    return result === "OK";
   }
 
   async increment(key: string): Promise<number> {
-    await this.ensureConnected();
-    return this.client.incr(key);
+    return this.executeMeasured("increment", async () => {
+      await this.ensureConnected();
+      return this.client.incr(key);
+    });
   }
 
   async incrementWithWindow(
@@ -222,39 +273,45 @@ export class RedisAdapter implements RedisClient {
       throw new Error("windowSeconds must be a positive integer");
     }
 
-    await this.ensureConnected();
-    const raw = await this.client.eval(RATE_LIMIT_INCREMENT_LUA, {
-      keys: [key],
-      arguments: [String(windowSeconds)],
+    return this.executeMeasured("increment_with_window", async () => {
+      await this.ensureConnected();
+      const raw = await this.client.eval(RATE_LIMIT_INCREMENT_LUA, {
+        keys: [key],
+        arguments: [String(windowSeconds)],
+      });
+
+      if (!Array.isArray(raw) || raw.length < 2) {
+        throw new Error("Unexpected Redis rate-limit script response");
+      }
+
+      const count = Number(raw[0]);
+      const ttlSeconds = Math.max(1, Number(raw[1]));
+      if (!Number.isFinite(count) || !Number.isFinite(ttlSeconds)) {
+        throw new Error("Invalid numeric Redis rate-limit script response");
+      }
+
+      return {
+        count,
+        ttlSeconds,
+      };
     });
-
-    if (!Array.isArray(raw) || raw.length < 2) {
-      throw new Error("Unexpected Redis rate-limit script response");
-    }
-
-    const count = Number(raw[0]);
-    const ttlSeconds = Math.max(1, Number(raw[1]));
-    if (!Number.isFinite(count) || !Number.isFinite(ttlSeconds)) {
-      throw new Error("Invalid numeric Redis rate-limit script response");
-    }
-
-    return {
-      count,
-      ttlSeconds,
-    };
   }
 
   async expire(key: string, ttlSeconds: number): Promise<boolean> {
-    await this.ensureConnected();
+    return this.executeMeasured("expire", async () => {
+      await this.ensureConnected();
 
-    const result = await this.client.expire(key, ttlSeconds);
-    return result > 0;
+      const result = await this.client.expire(key, ttlSeconds);
+      return result > 0;
+    });
   }
 
   async ping(): Promise<boolean> {
-    await this.ensureConnected();
-    const result = await this.client.ping();
-    return result === "PONG";
+    return this.executeMeasured("ping", async () => {
+      await this.ensureConnected();
+      const result = await this.client.ping();
+      return result === "PONG";
+    });
   }
 
   async close(): Promise<void> {

@@ -4,6 +4,8 @@ import {
   getTracer,
   markSpanError,
   markSpanSuccess,
+  recordWorkerJobOutcome,
+  recordWorkerLeaseLost,
 } from "@fluxora/observability";
 
 import {
@@ -370,6 +372,10 @@ export class JobWorker {
       const err = new JobLeaseLostError(message);
       leaseLostError = err;
       abortController.abort(err);
+      recordWorkerLeaseLost({
+        jobType: job.type,
+        workerPool: this.workerPool ?? "default",
+      });
       console.error(
         `[worker:${this.workerId}] lease lost for job ${job.id}:`,
         err.message,
@@ -598,6 +604,10 @@ export class JobWorker {
 
             leaseLostError = lostErr;
             abortController.abort(lostErr);
+            recordWorkerLeaseLost({
+              jobType: job.type,
+              workerPool: this.workerPool ?? "default",
+            });
 
             console.error(
               `[worker:${this.workerId}] lease lost for job ${job.id}:`,
@@ -645,6 +655,8 @@ export class JobWorker {
     job: Job,
     parentSignal?: AbortSignal,
   ): Promise<void> {
+    const startedAt = performance.now();
+    const workerPoolLabel = this.workerPool ?? "default";
     const span = tracer.startSpan("fluxora.worker.job.process", {
       attributes: {
         "fluxora.worker.id": this.workerId,
@@ -664,7 +676,12 @@ export class JobWorker {
           `Worker pool${this.workerPool ? ` "${this.workerPool}"` : ""} is not authorized to execute job type "${job.type}"`,
         );
         markSpanError(span, error);
-        await this.handleFailure(job, error);
+        const outcome = await this.handleFailure(job, error);
+        recordWorkerJobOutcome(performance.now() - startedAt, {
+          jobType: job.type,
+          workerPool: workerPoolLabel,
+          outcome,
+        });
         return;
       }
 
@@ -677,7 +694,12 @@ export class JobWorker {
 
         markSpanError(span, error);
 
-        await this.handleFailure(job, error);
+        const outcome = await this.handleFailure(job, error);
+        recordWorkerJobOutcome(performance.now() - startedAt, {
+          jobType: job.type,
+          workerPool: workerPoolLabel,
+          outcome,
+        });
 
         return;
       }
@@ -713,6 +735,11 @@ export class JobWorker {
           console.error(
             `[worker:${this.workerId}] lease lost for job ${job.id} during execution; skipping failure update: ${lostErr.message}`,
           );
+          recordWorkerJobOutcome(performance.now() - startedAt, {
+            jobType: job.type,
+            workerPool: workerPoolLabel,
+            outcome: "lease_lost",
+          });
           return;
         }
 
@@ -726,10 +753,20 @@ export class JobWorker {
             `[worker:${this.workerId}] lease heartbeat unavailable for job ${job.id} during execution; retrying: ${unavailableErr.message}`,
           );
           await this.handleFailure(job, unavailableErr);
+          recordWorkerJobOutcome(performance.now() - startedAt, {
+            jobType: job.type,
+            workerPool: workerPoolLabel,
+            outcome: "heartbeat_unavailable",
+          });
           return;
         }
 
-        await this.handleFailure(job, error);
+        const outcome = await this.handleFailure(job, error);
+        recordWorkerJobOutcome(performance.now() - startedAt, {
+          jobType: job.type,
+          workerPool: workerPoolLabel,
+          outcome,
+        });
 
         return;
       }
@@ -743,6 +780,11 @@ export class JobWorker {
         console.error(
           `[worker:${this.workerId}] skipping completion for job ${job.id}: ${lostErr.message}`,
         );
+        recordWorkerJobOutcome(performance.now() - startedAt, {
+          jobType: job.type,
+          workerPool: workerPoolLabel,
+          outcome: "lease_lost",
+        });
         return;
       }
 
@@ -757,6 +799,11 @@ export class JobWorker {
           `[worker:${this.workerId}] skipping completion for job ${job.id}: ${unavailableErr.message}`,
         );
         await this.handleFailure(job, unavailableErr);
+        recordWorkerJobOutcome(performance.now() - startedAt, {
+          jobType: job.type,
+          workerPool: workerPoolLabel,
+          outcome: "heartbeat_unavailable",
+        });
         return;
       }
 
@@ -769,17 +816,30 @@ export class JobWorker {
           `[worker:${this.workerId}] completion failed for job ${job.id}:`,
           getErrorMessage(error),
         );
+        recordWorkerJobOutcome(performance.now() - startedAt, {
+          jobType: job.type,
+          workerPool: workerPoolLabel,
+          outcome: "completion_error",
+        });
 
         return;
       }
 
       markSpanSuccess(span);
+      recordWorkerJobOutcome(performance.now() - startedAt, {
+        jobType: job.type,
+        workerPool: workerPoolLabel,
+        outcome: "completed",
+      });
     } finally {
       span.end();
     }
   }
 
-  private async handleFailure(job: Job, error: unknown): Promise<void> {
+  private async handleFailure(
+    job: Job,
+    error: unknown,
+  ): Promise<"retried" | "failed"> {
     const errorMessage = getErrorMessage(error);
     if (isRetryableJobError(error)) {
       const delaySeconds = computeRetryDelay(
@@ -792,8 +852,10 @@ export class JobWorker {
         delaySeconds,
         errorMessage,
       );
+      return "retried";
     } else {
       await this.jobStore.failJob(job.id, this.workerId, errorMessage);
+      return "failed";
     }
   }
 }

@@ -1,6 +1,7 @@
 import {
   emitDbRoutingLog,
   recordDbReplicaHealthCheck,
+  recordDbReplicaHealthState,
   recordDbRoutingError,
 } from "@fluxora/observability/signals";
 import pg from "pg";
@@ -13,6 +14,7 @@ import {
   getReadReplicaPoolMax,
   resolvePostgresSslOptions,
 } from "./config.ts";
+import { stopJobQueueMonitor } from "./queue-monitor.ts";
 
 let pool: pg.Pool | undefined;
 let configuredConnectionString: string | undefined;
@@ -213,11 +215,13 @@ export async function checkReadReplicaHealth(
   const replica = replicaPool ?? getReadReplicaPool();
   if (replica === undefined) {
     recordDbReplicaHealthCheck({ configured: false, available: false });
-    return {
+    const status: ReadReplicaHealthStatus = {
       configured: false,
       available: false,
       latencyMs: 0,
     };
+    recordDbReplicaHealthState(status);
+    return status;
   }
 
   const startedAt = performance.now();
@@ -233,26 +237,152 @@ export async function checkReadReplicaHealth(
         : null;
 
     recordDbReplicaHealthCheck({ configured: true, available: true });
-    return {
+    const status: ReadReplicaHealthStatus = {
       configured: true,
       available: true,
       latencyMs,
       inRecovery,
       lagMs: parsedLagMs,
     };
+    recordDbReplicaHealthState(status);
+    return status;
   } catch (error) {
     const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
     recordDbReplicaHealthCheck({ configured: true, available: false });
-    return {
+    const status: ReadReplicaHealthStatus = {
       configured: true,
       available: false,
       latencyMs,
       error: error instanceof Error ? error.name : "ReplicaHealthCheckError",
     };
+    recordDbReplicaHealthState(status);
+    return status;
+  }
+}
+
+export const DEFAULT_REPLICA_HEALTH_MONITOR_INTERVAL_MS = 30_000;
+export const DEFAULT_REPLICA_HEALTH_MONITOR_TIMEOUT_MS = 2_000;
+
+export interface ReadReplicaHealthMonitorOptions {
+  readonly intervalMs?: number | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly checkFn?: (() => Promise<ReadReplicaHealthStatus>) | undefined;
+  readonly runImmediately?: boolean | undefined;
+  readonly onError?: ((error: unknown) => void) | undefined;
+}
+
+export interface ReadReplicaHealthMonitorHandle {
+  readonly stop: () => Promise<void>;
+  readonly isRunning: () => boolean;
+}
+
+let activeReplicaHealthMonitor: ReadReplicaHealthMonitorHandle | undefined;
+
+async function runBoundedReplicaProbe(
+  checkFn: () => Promise<ReadReplicaHealthStatus>,
+  timeoutMs: number,
+): Promise<ReadReplicaHealthStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      checkFn(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`ReplicaHealthProbeTimeout(${timeoutMs}ms)`));
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function startReadReplicaHealthMonitor(
+  options: ReadReplicaHealthMonitorOptions = {},
+): ReadReplicaHealthMonitorHandle {
+  if (activeReplicaHealthMonitor !== undefined) {
+    return activeReplicaHealthMonitor;
+  }
+
+  const intervalMs =
+    options.intervalMs !== undefined &&
+    Number.isInteger(options.intervalMs) &&
+    options.intervalMs > 0
+      ? options.intervalMs
+      : DEFAULT_REPLICA_HEALTH_MONITOR_INTERVAL_MS;
+  const timeoutMs =
+    options.timeoutMs !== undefined &&
+    Number.isInteger(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_REPLICA_HEALTH_MONITOR_TIMEOUT_MS;
+  const checkFn = options.checkFn ?? (() => checkReadReplicaHealth());
+
+  let stopped = false;
+  let inFlight: Promise<void> | null = null;
+
+  const tick = (): void => {
+    if (stopped || inFlight !== null) {
+      return;
+    }
+    inFlight = (async () => {
+      try {
+        await runBoundedReplicaProbe(checkFn, timeoutMs);
+      } catch (error) {
+        recordDbReplicaHealthState({
+          configured: true,
+          available: false,
+          latencyMs: timeoutMs,
+        });
+        options.onError?.(error);
+      } finally {
+        inFlight = null;
+      }
+    })();
+  };
+
+  const timer = setInterval(tick, intervalMs);
+  timer.unref?.();
+
+  if (options.runImmediately !== false) {
+    tick();
+  }
+
+  const handle: ReadReplicaHealthMonitorHandle = {
+    isRunning: () => !stopped,
+    stop: async () => {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      clearInterval(timer);
+      if (activeReplicaHealthMonitor === handle) {
+        activeReplicaHealthMonitor = undefined;
+      }
+      if (inFlight !== null) {
+        await inFlight.catch(() => {});
+      }
+    },
+  };
+
+  activeReplicaHealthMonitor = handle;
+  return handle;
+}
+
+export async function stopReadReplicaHealthMonitor(): Promise<void> {
+  if (activeReplicaHealthMonitor !== undefined) {
+    await activeReplicaHealthMonitor.stop();
   }
 }
 
 export async function closePool(): Promise<void> {
+  await Promise.all([
+    stopReadReplicaHealthMonitor(),
+    stopJobQueueMonitor(),
+  ]);
   const closers: Promise<void>[] = [];
 
   if (pool !== undefined) {

@@ -5,11 +5,32 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { recordS3Operation } from "@fluxora/observability/signals";
 
 import type {
   ObjectMetadata,
   ObjectStorageClient,
 } from "./client.ts";
+
+function classifyS3Error(error: unknown): string {
+  if (error && typeof error === "object") {
+    const candidate = error as {
+      name?: unknown;
+      Code?: unknown;
+      $metadata?: { httpStatusCode?: unknown };
+    };
+    if (typeof candidate.Code === "string" && candidate.Code.trim().length > 0) {
+      return candidate.Code.trim();
+    }
+    if (typeof candidate.name === "string" && candidate.name.trim().length > 0) {
+      return candidate.name.trim();
+    }
+    if (typeof candidate.$metadata?.httpStatusCode === "number") {
+      return `HTTP_${candidate.$metadata.httpStatusCode}`;
+    }
+  }
+  return "UnknownError";
+}
 
 export class S3ConfigurationError extends Error {
   constructor(message: string) {
@@ -106,21 +127,33 @@ export class S3ObjectStorage implements ObjectStorageClient {
       throw new Error("object key is required");
     }
 
-    await this.client.send(
-      new PutObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-        Body: body,
-        ContentType: options?.contentType,
-        Metadata: options?.metadata,
-        ...(this.kmsKeyId !== undefined
-          ? {
-              ServerSideEncryption: "aws:kms",
-              SSEKMSKeyId: this.kmsKeyId,
-            }
-          : {}),
-      }),
-    );
+    const startedAt = performance.now();
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: body,
+          ContentType: options?.contentType,
+          Metadata: options?.metadata,
+          ...(this.kmsKeyId !== undefined
+            ? {
+                ServerSideEncryption: "aws:kms",
+                SSEKMSKeyId: this.kmsKeyId,
+              }
+            : {}),
+        }),
+      );
+      recordS3Operation("put", "success", performance.now() - startedAt);
+    } catch (error) {
+      recordS3Operation(
+        "put",
+        "error",
+        performance.now() - startedAt,
+        classifyS3Error(error),
+      );
+      throw error;
+    }
   }
 
   async get(key: string): Promise<Uint8Array> {
@@ -128,18 +161,31 @@ export class S3ObjectStorage implements ObjectStorageClient {
       throw new Error("object key is required");
     }
 
-    const response = await this.client.send(
-      new GetObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-      }),
-    );
+    const startedAt = performance.now();
+    try {
+      const response = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+        }),
+      );
 
-    if (!response.Body) {
-      throw new Error(`Object body is missing for key: ${key}`);
+      if (!response.Body) {
+        throw new Error(`Object body is missing for key: ${key}`);
+      }
+
+      const bytes = await response.Body.transformToByteArray();
+      recordS3Operation("get", "success", performance.now() - startedAt);
+      return bytes;
+    } catch (error) {
+      const latencyMs = performance.now() - startedAt;
+      if (this.isNotFound(error)) {
+        recordS3Operation("get", "not_found", latencyMs);
+      } else {
+        recordS3Operation("get", "error", latencyMs, classifyS3Error(error));
+      }
+      throw error;
     }
-
-    return response.Body.transformToByteArray();
   }
 
   async exists(key: string): Promise<boolean> {
@@ -147,6 +193,7 @@ export class S3ObjectStorage implements ObjectStorageClient {
       throw new Error("object key is required");
     }
 
+    const startedAt = performance.now();
     try {
       await this.client.send(
         new HeadObjectCommand({
@@ -155,12 +202,16 @@ export class S3ObjectStorage implements ObjectStorageClient {
         }),
       );
 
+      recordS3Operation("exists", "success", performance.now() - startedAt);
       return true;
     } catch (error) {
+      const latencyMs = performance.now() - startedAt;
       if (this.isNotFound(error)) {
+        recordS3Operation("exists", "not_found", latencyMs);
         return false;
       }
 
+      recordS3Operation("exists", "error", latencyMs, classifyS3Error(error));
       throw error;
     }
   }
@@ -170,20 +221,33 @@ export class S3ObjectStorage implements ObjectStorageClient {
       throw new Error("object key is required");
     }
 
-    const existed = await this.exists(key);
+    const startedAt = performance.now();
+    try {
+      const existed = await this.exists(key);
 
-    if (!existed) {
-      return false;
+      if (!existed) {
+        recordS3Operation("delete", "not_found", performance.now() - startedAt);
+        return false;
+      }
+
+      await this.client.send(
+        new DeleteObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+        }),
+      );
+
+      recordS3Operation("delete", "success", performance.now() - startedAt);
+      return true;
+    } catch (error) {
+      recordS3Operation(
+        "delete",
+        "error",
+        performance.now() - startedAt,
+        classifyS3Error(error),
+      );
+      throw error;
     }
-
-    await this.client.send(
-      new DeleteObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-      }),
-    );
-
-    return true;
   }
 
   async close(): Promise<void> {

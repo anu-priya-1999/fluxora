@@ -1,5 +1,11 @@
 import { shutdownTelemetry } from "./telemetry.ts";
-import { closePool, getPool } from "@fluxora/db";
+import {
+  closePool,
+  getPool,
+  hasReadReplicaPool,
+  startJobQueueMonitor,
+  startReadReplicaHealthMonitor,
+} from "@fluxora/db";
 import { bootstrapSecretsClient } from "@fluxora/infrastructure";
 import { configureClerkSecretKey } from "./auth/clerk.ts";
 import { loadAuthConfigFromSecrets } from "./config.ts";
@@ -40,13 +46,25 @@ const server = createApiServer({
 
 await getPool().query("SELECT 1");
 
+const jobQueueMonitor = startJobQueueMonitor();
+const replicaHealthMonitor = hasReadReplicaPool()
+  ? startReadReplicaHealthMonitor()
+  : undefined;
+
 server.listen(config.port, "0.0.0.0", () => {
   console.log(`Fluxora API listening on port ${config.port}`);
 });
 
 const shutdown = createApiShutdownHandler({
-  drainServer: () =>
-    drainApiServer(server, { drainTimeoutMs: DEFAULT_API_DRAIN_TIMEOUT_MS }),
+  drainServer: async () => {
+    await Promise.all([
+      jobQueueMonitor.stop(),
+      replicaHealthMonitor?.stop() ?? Promise.resolve(),
+    ]);
+    await drainApiServer(server, {
+      drainTimeoutMs: DEFAULT_API_DRAIN_TIMEOUT_MS,
+    });
+  },
   closeSecretsClient: () => secretsClient.close?.(),
   closeRedisClient: closeApiRedisClient,
   closePool,

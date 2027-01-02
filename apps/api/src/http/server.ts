@@ -4,6 +4,8 @@ import {
   markSpanSuccess,
   tracer,
   recordDummyTelemetryCall,
+  recordHttpServerRequest,
+  type HttpRouteGroup,
 } from "@fluxora/observability";
 
 import http from "node:http";
@@ -146,6 +148,54 @@ export interface CreateApiServerOptions {
   githubAppConfig?: GithubAppConfig | null | undefined;
 }
 
+export function classifyHttpRouteGroup(path: string): HttpRouteGroup {
+  if (path === "/livez" || path === "/readyz" || path === "/healthz") {
+    return "health";
+  }
+  if (path === "/api/v1/telemetry/dummy") {
+    return "telemetry_dummy";
+  }
+  if (path === "/api/v1/auth/me") {
+    return "auth";
+  }
+  if (isGraphQueryPath(path)) {
+    return "graph_query";
+  }
+  if (isGithubInstallationPath(path)) {
+    return "github_installation";
+  }
+  if (isRepositoryConnectPath(path)) {
+    return "repository_connect";
+  }
+  if (isGithubWebhookPath(path)) {
+    return "github_webhook";
+  }
+  if (isPullRequestAnalyzeImpactPath(path) || isImpactAnalysisGetPath(path)) {
+    return "impact_analysis";
+  }
+  if (isAIAnalysisGetPath(path)) {
+    return "ai_analysis";
+  }
+  if (
+    isScenariosPath(path) ||
+    isScenarioRunPath(path) ||
+    isSimulationGetPath(path) ||
+    isSimulationResultsGetPath(path)
+  ) {
+    return "simulation";
+  }
+  if (isChatQueryPath(path)) {
+    return "chat_query";
+  }
+  if (isTelemetryIngestPath(path)) {
+    return "telemetry_ingest";
+  }
+  if (isCostDashboardPath(path)) {
+    return "costs";
+  }
+  return "other";
+}
+
 export function createApiServer(
   optionsOrWs?: FluxoraWsServerOptions | CreateApiServerOptions,
 ): http.Server {
@@ -205,6 +255,19 @@ export function createApiServer(
   let draining = false;
 
   const server = http.createServer((req, res) => {
+    const requestStartedAt = performance.now();
+    const requestPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const routeGroup = classifyHttpRouteGroup(requestPath);
+    const method = req.method ?? "GET";
+
+    res.once("finish", () => {
+      recordHttpServerRequest(performance.now() - requestStartedAt, {
+        routeGroup,
+        method,
+        statusCode: res.statusCode,
+      });
+    });
+
     void handleRequest(
       req,
       res,

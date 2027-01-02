@@ -1,0 +1,258 @@
+# Fluxora Provisional Alert Rules (Pre-AWS)
+# Aligned with docs/operations/on-call-alerting.md §5 and
+# infra/observability/otel-collector-config.yaml (add_metric_suffixes: false).
+# All thresholds are provisional and include minimum-sample protections.
+
+groups:
+  - name: fluxora-api-alerts
+    interval: 1m
+    rules:
+      - alert: ApiHttp5xxRateHigh
+        expr: |
+          (
+            sum(rate(fluxora_http_server_requests{http_response_status_class="5xx"}[5m]))
+            /
+            sum(rate(fluxora_http_server_requests[5m]))
+          ) > 0.05
+          and
+          sum(increase(fluxora_http_server_requests[5m])) >= 20
+        for: 5m
+        labels:
+          severity: critical
+          service: api
+          threshold_status: provisional
+        annotations:
+          summary: "API HTTP 5xx error rate exceeds 5% (provisional)"
+          description: "API 5xx ratio exceeded 5% over 5m with at least 20 requests."
+          runbook: "docs/operations/on-call-alerting.md"
+
+      - alert: RateLimiterRedisFailure
+        expr: |
+          rate(fluxora_rate_limit_decisions{rate_limit_outcome="error"}[5m]) > 0
+          and
+          sum(increase(fluxora_rate_limit_decisions{rate_limit_outcome="error"}[5m])) >= 3
+        for: 2m
+        labels:
+          severity: critical
+          service: api
+          threshold_status: provisional
+        annotations:
+          summary: "Rate limiter Redis failures causing fail-closed 503s"
+          description: "At least 3 rate-limit evaluations errored in 5m."
+          runbook: "docs/operations/on-call-alerting.md#61-runbook-rate-limiter-redis-failure-ratelimiterredisfailure"
+
+      - alert: RateLimitRejectionsSpike
+        expr: |
+          sum by (rate_limit_policy) (increase(fluxora_rate_limit_decisions{rate_limit_outcome="rejected"}[15m])) >= 200
+        for: 1m
+        labels:
+          severity: informational
+          service: api
+          threshold_status: provisional
+        annotations:
+          summary: "Elevated 429 rate-limit rejections on policy {{ $labels.rate_limit_policy }}"
+          description: "Informational spike in tenant 429 rejections; not a service outage."
+
+  - name: fluxora-queue-and-worker-alerts
+    interval: 1m
+    rules:
+      - alert: JobQueueBacklogHigh
+        expr: |
+          sum by (job_type) (fluxora_jobs_queue_depth{job_status="pending"}) >= 100
+        for: 10m
+        labels:
+          severity: warning
+          service: workers
+          threshold_status: provisional
+        annotations:
+          summary: "Pending job queue backlog >= 100 for {{ $labels.job_type }} (provisional)"
+          description: "Pending jobs for {{ $labels.job_type }} remained >= 100 for 10m."
+
+      - alert: JobQueueOldestPendingAgeHigh
+        expr: |
+          max by (job_type) (fluxora_jobs_queue_oldest_pending_age) > 600
+        for: 5m
+        labels:
+          severity: warning
+          service: workers
+          threshold_status: provisional
+        annotations:
+          summary: "Oldest pending job age > 600s for {{ $labels.job_type }} (provisional)"
+          description: "Queue starvation or worker outage suspected for {{ $labels.job_type }}."
+
+      - alert: WorkerJobFailureRateHigh
+        expr: |
+          (
+            sum by (job_type) (rate(fluxora_worker_jobs{job_outcome=~"failed|completion_error"}[10m]))
+            /
+            sum by (job_type) (rate(fluxora_worker_jobs[10m]))
+          ) > 0.10
+          and
+          sum by (job_type) (increase(fluxora_worker_jobs[10m])) >= 10
+        for: 5m
+        labels:
+          severity: critical
+          service: workers
+          threshold_status: provisional
+        annotations:
+          summary: "Worker job failure rate > 10% for {{ $labels.job_type }} (provisional)"
+          description: "Worker failures exceeded 10% over 10m with at least 10 jobs."
+
+      - alert: WorkerLeaseLossDetected
+        expr: |
+          sum by (job_type, worker_pool) (increase(fluxora_worker_lease_lost[10m])) >= 3
+        for: 2m
+        labels:
+          severity: warning
+          service: workers
+          threshold_status: provisional
+        annotations:
+          summary: "Worker lease-loss events >= 3 for {{ $labels.job_type }} (provisional)"
+          description: "Workers in pool {{ $labels.worker_pool }} lost job leases."
+
+  - name: fluxora-database-alerts
+    interval: 1m
+    rules:
+      - alert: DbRoutingErrorsHigh
+        expr: |
+          sum(increase(fluxora_db_routing_errors{error_type!~"^(aborted|AbortError)$",reason!~"^(aborted|AbortError)$"}[5m])) >= 5
+        for: 5m
+        labels:
+          severity: critical
+          service: database
+          threshold_status: provisional
+        annotations:
+          summary: "Database routing or idle pool errors >= 5 in 5m (provisional)"
+          runbook: "docs/operations/on-call-alerting.md#63-runbook-database-routing--pool-failures-dbroutingerrorshigh--dbpoolacquirelatencyhigh"
+
+      - alert: DbPoolAcquireLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(fluxora_db_pool_acquire_latency_bucket[5m]))) > 250
+          and
+          sum(increase(fluxora_db_pool_acquire_latency_count[5m])) >= 50
+        for: 5m
+        labels:
+          severity: warning
+          service: database
+          threshold_status: provisional
+        annotations:
+          summary: "Database pool acquire p95 latency > 250ms (provisional)"
+
+      - alert: DbQueryLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(fluxora_db_query_latency_bucket[10m]))) > 2000
+          and
+          sum(increase(fluxora_db_query_latency_count[10m])) >= 30
+        for: 5m
+        labels:
+          severity: warning
+          service: database
+          threshold_status: provisional
+        annotations:
+          summary: "Routed DB query p95 latency > 2000ms (provisional)"
+
+      - alert: DbReplicaFallbackRateHigh
+        expr: |
+          (
+            sum(rate(fluxora_db_replica_fallbacks[10m]))
+            /
+            sum(rate(fluxora_db_queries{consistency="eventual"}[10m]))
+          ) > 0.10
+          and
+          sum(increase(fluxora_db_replica_fallbacks[10m])) >= 10
+        for: 5m
+        labels:
+          severity: warning
+          service: database
+          threshold_status: provisional
+        annotations:
+          summary: "Read-replica fallback rate > 10% (provisional)"
+
+      - alert: DbReplicaDown
+        expr: |
+          min(fluxora_db_replica_up{configured="true"}) == 0
+        for: 3m
+        labels:
+          severity: warning
+          service: database
+          threshold_status: provisional
+        annotations:
+          summary: "Configured PostgreSQL read replica is unavailable (provisional)"
+
+      - alert: DbReplicaLagHigh
+        expr: |
+          max(fluxora_db_replica_lag_ms) > 5000
+        for: 5m
+        labels:
+          severity: warning
+          service: database
+          threshold_status: provisional
+        annotations:
+          summary: "PostgreSQL read-replica replication lag > 5000ms (provisional)"
+
+  - name: fluxora-dependency-and-ai-alerts
+    interval: 1m
+    rules:
+      - alert: RedisOperationErrorsHigh
+        expr: |
+          sum(increase(fluxora_redis_errors[5m])) >= 5
+        for: 2m
+        labels:
+          severity: critical
+          service: redis
+          threshold_status: provisional
+        annotations:
+          summary: "Redis adapter operation errors >= 5 in 5m (provisional)"
+
+      - alert: S3OperationErrorsHigh
+        expr: |
+          sum(increase(fluxora_s3_errors[5m])) >= 5
+        for: 2m
+        labels:
+          severity: warning
+          service: s3
+          threshold_status: provisional
+        annotations:
+          summary: "S3 object storage operation errors >= 5 in 5m (provisional)"
+
+      - alert: AiGatewayErrorRateHigh
+        expr: |
+          (
+            sum(rate(fluxora_ai_gateway_requests{ai_outcome="error",ai_is_mock="false"}[10m]))
+            /
+            sum(rate(fluxora_ai_gateway_requests{ai_outcome!="aborted",ai_is_mock="false"}[10m]))
+          ) > 0.15
+          and
+          sum(increase(fluxora_ai_gateway_requests{ai_outcome!="aborted",ai_is_mock="false"}[10m])) >= 20
+        for: 5m
+        labels:
+          severity: critical
+          service: ai
+          threshold_status: provisional
+        annotations:
+          summary: "AI gateway error rate > 15% (provisional)"
+          runbook: "docs/operations/on-call-alerting.md#62-runbook-ai-provider-degradation-aigatewayerrorratehigh"
+
+      - alert: AiDeterministicFallbackSpike
+        expr: |
+          sum(increase(fluxora_ai_fallback_executions[15m])) >= 10
+        for: 5m
+        labels:
+          severity: warning
+          service: ai
+          threshold_status: provisional
+        annotations:
+          summary: "AI deterministic fallback executions >= 10 in 15m (provisional)"
+
+      - alert: AiGatewayLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(fluxora_ai_gateway_latency_bucket{ai_provider!="mock"}[15m]))) > 30000
+          and
+          sum(increase(fluxora_ai_gateway_latency_count{ai_provider!="mock"}[15m])) >= 20
+        for: 10m
+        labels:
+          severity: warning
+          service: ai
+          threshold_status: provisional
+        annotations:
+          summary: "AI gateway p95 latency > 30s (provisional)"
