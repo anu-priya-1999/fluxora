@@ -66,6 +66,8 @@ export interface ReadReplicaHealthStatus {
   readonly configured: boolean;
   readonly available: boolean;
   readonly latencyMs: number;
+  readonly inRecovery?: boolean;
+  readonly lagMs?: number | null;
   readonly error?: string;
 }
 
@@ -190,8 +192,25 @@ export function assertPrimaryPool(candidatePool: pg.Pool, operation: string): vo
   }
 }
 
-export async function checkReadReplicaHealth(): Promise<ReadReplicaHealthStatus> {
-  const replica = getReadReplicaPool();
+const REPLICA_HEALTH_QUERY = `
+  SELECT
+    pg_is_in_recovery() AS in_recovery,
+    CASE
+      WHEN pg_is_in_recovery() AND pg_last_xact_replay_timestamp() IS NOT NULL
+      THEN GREATEST(0, EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())) * 1000)
+      ELSE NULL
+    END AS lag_ms
+`;
+
+interface ReplicaHealthQueryRow {
+  readonly in_recovery?: boolean | null;
+  readonly lag_ms?: number | string | null;
+}
+
+export async function checkReadReplicaHealth(
+  replicaPool?: pg.Pool,
+): Promise<ReadReplicaHealthStatus> {
+  const replica = replicaPool ?? getReadReplicaPool();
   if (replica === undefined) {
     recordDbReplicaHealthCheck({ configured: false, available: false });
     return {
@@ -203,13 +222,23 @@ export async function checkReadReplicaHealth(): Promise<ReadReplicaHealthStatus>
 
   const startedAt = performance.now();
   try {
-    await replica.query("SELECT 1");
+    const result = await replica.query<ReplicaHealthQueryRow>(REPLICA_HEALTH_QUERY);
     const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
+    const row = result.rows?.[0];
+    const inRecovery = Boolean(row?.in_recovery);
+    const rawLagMs = row?.lag_ms;
+    const parsedLagMs =
+      rawLagMs !== null && rawLagMs !== undefined && Number.isFinite(Number(rawLagMs))
+        ? Math.max(0, Math.round(Number(rawLagMs)))
+        : null;
+
     recordDbReplicaHealthCheck({ configured: true, available: true });
     return {
       configured: true,
       available: true,
       latencyMs,
+      inRecovery,
+      lagMs: parsedLagMs,
     };
   } catch (error) {
     const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));

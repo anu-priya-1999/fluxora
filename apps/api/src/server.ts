@@ -8,9 +8,14 @@ import {
   loadGithubAppConfigFromSecrets,
   loadGithubWebhookSecretFromSecrets,
 } from "./github/config.ts";
-import { createApiServer } from "./http/server.ts";
+import {
+  createApiServer,
+  DEFAULT_API_DRAIN_TIMEOUT_MS,
+  drainApiServer,
+} from "./http/server.ts";
 import { closeApiRedisClient, getApiRateLimiter } from "./rate-limit/redis.ts";
 import { establishApiServiceIdentity } from "./runtime-identity.ts";
+import { createApiShutdownHandler } from "./shutdown.ts";
 
 loadRootEnv();
 establishApiServiceIdentity();
@@ -39,20 +44,21 @@ server.listen(config.port, "0.0.0.0", () => {
   console.log(`Fluxora API listening on port ${config.port}`);
 });
 
-function shutdown(): void {
-  server.close(() => {
-    void Promise.resolve(secretsClient.close?.())
-      .then(() => closeApiRedisClient())
-      .then(() => closePool())
-      .then(() => shutdownTelemetry())
-      .catch((error: unknown) => {
-        console.error("[observability] shutdown failed:", error);
-      })
-      .finally(() => {
-        process.exit(0);
-      });
-  });
-}
+const shutdown = createApiShutdownHandler({
+  drainServer: () =>
+    drainApiServer(server, { drainTimeoutMs: DEFAULT_API_DRAIN_TIMEOUT_MS }),
+  closeSecretsClient: () => secretsClient.close?.(),
+  closeRedisClient: closeApiRedisClient,
+  closePool,
+  shutdownTelemetry,
+  onExit: (exitCode) => {
+    process.exit(exitCode);
+  },
+});
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => {
+  void shutdown();
+});
+process.on("SIGTERM", () => {
+  void shutdown();
+});

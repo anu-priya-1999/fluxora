@@ -12,6 +12,10 @@ import { bootstrapSecretsClient } from "@fluxora/infrastructure";
 import { loadRootEnv } from "./env.ts";
 import { loadGithubAppConfigFromSecrets } from "./github/config.ts";
 import { createDefaultJobHandlers } from "./handlers.ts";
+import {
+  resolveWorkerHealthPort,
+  startWorkerHealthServer,
+} from "./health.ts";
 import { establishWorkerServiceIdentity, loadWorkerPool } from "./pools.ts";
 import { createWorkerShutdownHandler } from "./shutdown.ts";
 import { JobWorker } from "./worker.ts";
@@ -58,6 +62,21 @@ await verifyWorkerDatabaseIdentity(getPool(), workerPool);
 
 const shutdown = new AbortController();
 
+const healthPort = resolveWorkerHealthPort();
+const healthServer =
+  healthPort !== undefined
+    ? await startWorkerHealthServer({
+        port: healthPort,
+        host: process.env.WORKER_HEALTH_HOST?.trim() || "127.0.0.1",
+        workerId,
+        workerPool,
+        isDraining: () => shutdown.signal.aborted,
+        checkDb: async () => {
+          await getPool().query("SELECT 1");
+        },
+      })
+    : undefined;
+
 const workerRunPromise = worker.run(shutdown.signal).catch((error: unknown) => {
   console.error("[worker] stopped:", error);
   process.exitCode = 1;
@@ -66,6 +85,9 @@ const workerRunPromise = worker.run(shutdown.signal).catch((error: unknown) => {
 const stop = createWorkerShutdownHandler({
   abortController: shutdown,
   workerRunPromise,
+  ...(healthServer !== undefined
+    ? { closeHealthServer: () => healthServer.close() }
+    : {}),
   closePool,
   ...(secretsClient !== undefined
     ? { closeSecretsClient: () => secretsClient.close() }

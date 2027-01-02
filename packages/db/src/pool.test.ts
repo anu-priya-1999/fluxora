@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { emitDbRoutingLogSpy, recordDbRoutingErrorSpy } = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ vi.mock("@fluxora/observability/signals", async (importOriginal) => {
 
 import {
   assertPrimaryPool,
+  checkReadReplicaHealth,
   closePool,
   configurePool,
   configureReadReplicaPool,
@@ -194,5 +196,55 @@ describe("PostgreSQL pool error listeners & primary-pool write protection", () =
     } finally {
       await independentReplica.end();
     }
+  });
+});
+
+describe("checkReadReplicaHealth (Step 85)", () => {
+  it("reports inRecovery and rounded lagMs when replica is in recovery", async () => {
+    const mockPool = {
+      query: async () => ({
+        rows: [{ in_recovery: true, lag_ms: "42.6" }],
+      }),
+    } as unknown as pg.Pool;
+
+    const status = await checkReadReplicaHealth(mockPool);
+    expect(status.configured).toBe(true);
+    expect(status.available).toBe(true);
+    expect(status.inRecovery).toBe(true);
+    expect(status.lagMs).toBe(43);
+    expect(status.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(status.error).toBeUndefined();
+  });
+
+  it("reports lagMs as null when replica is not in recovery", async () => {
+    const mockPool = {
+      query: async () => ({
+        rows: [{ in_recovery: false, lag_ms: null }],
+      }),
+    } as unknown as pg.Pool;
+
+    const status = await checkReadReplicaHealth(mockPool);
+    expect(status.configured).toBe(true);
+    expect(status.available).toBe(true);
+    expect(status.inRecovery).toBe(false);
+    expect(status.lagMs).toBeNull();
+  });
+
+  it("fails safely without leaking connection strings or credentials", async () => {
+    const mockPool = {
+      query: async () => {
+        throw new Error(
+          "connect ECONNREFUSED postgres://fluxora_read_replica:topsecret@replica.internal:5432/fluxora",
+        );
+      },
+    } as unknown as pg.Pool;
+
+    const status = await checkReadReplicaHealth(mockPool);
+    expect(status.configured).toBe(true);
+    expect(status.available).toBe(false);
+    expect(status.error).toBe("Error");
+    expect(JSON.stringify(status)).not.toContain("topsecret");
+    expect(JSON.stringify(status)).not.toContain("postgres://");
+    expect(JSON.stringify(status)).not.toContain("replica.internal");
   });
 });

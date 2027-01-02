@@ -82,6 +82,10 @@ export class OrganizationRateLimiter {
       windowSeconds: rule.windowSeconds,
     };
   }
+
+  async ping(): Promise<boolean> {
+    return this.redis.ping();
+  }
 }
 
 export function applyRateLimitHeaders(

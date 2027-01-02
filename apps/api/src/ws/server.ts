@@ -7,6 +7,8 @@ import { WebSocketHub } from "./hub.ts";
 import { PostgresEventListener } from "./listener.ts";
 
 export const WS_PATH = "/api/v1/ws";
+export const WS_CLOSE_GOING_AWAY = 1001;
+export const DEFAULT_WS_DRAIN_TIMEOUT_MS = 5_000;
 
 export interface FluxoraWsServerOptions {
   hub?: WebSocketHub;
@@ -15,11 +17,15 @@ export interface FluxoraWsServerOptions {
   autoStartListener?: boolean;
 }
 
+export interface FluxoraWsCloseOptions {
+  timeoutMs?: number;
+}
+
 export interface FluxoraWsServer {
   readonly hub: WebSocketHub;
   readonly listener: PostgresEventListener | null;
   readonly wss: WebSocketServer;
-  close(): Promise<void>;
+  close(options?: FluxoraWsCloseOptions): Promise<void>;
 }
 
 export function isWsPath(pathname: string): boolean {
@@ -46,8 +52,19 @@ export function setupWebSocketServer(
   }
 
   const wss = new WebSocketServer({ noServer: true });
+  let isClosing = false;
+  let closePromise: Promise<void> | undefined;
 
   server.on("upgrade", (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (isClosing) {
+      socket.end(
+        "HTTP/1.1 503 Service Unavailable\r\n" +
+          "Content-Type: application/json\r\n" +
+          "Connection: close\r\n\r\n" +
+          '{"error":{"code":"server_draining","message":"Server is shutting down."}}',
+      );
+      return;
+    }
     void handleUpgrade(req, socket, head, wss, hub, authDeps);
   });
 
@@ -55,13 +72,66 @@ export function setupWebSocketServer(
     hub,
     listener,
     wss,
-    async close() {
-      if (listener) {
-        await listener.stop().catch(() => undefined);
+    close(closeOptions?: FluxoraWsCloseOptions) {
+      if (closePromise !== undefined) {
+        return closePromise;
       }
-      await new Promise<void>((resolve) => {
-        wss.close(() => resolve());
-      });
+
+      isClosing = true;
+      const timeoutMs =
+        closeOptions?.timeoutMs !== undefined &&
+        Number.isFinite(closeOptions.timeoutMs) &&
+        closeOptions.timeoutMs >= 0
+          ? closeOptions.timeoutMs
+          : DEFAULT_WS_DRAIN_TIMEOUT_MS;
+
+      closePromise = (async () => {
+        if (listener) {
+          await listener.stop().catch(() => undefined);
+        }
+
+        for (const client of wss.clients) {
+          if (client.readyState === 1 /* WebSocket.OPEN */) {
+            try {
+              client.close(WS_CLOSE_GOING_AWAY, "Server shutting down");
+            } catch {
+              client.terminate();
+            }
+          } else if (client.readyState === 0 /* WebSocket.CONNECTING */) {
+            client.terminate();
+          }
+        }
+
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          };
+
+          const timer = setTimeout(() => {
+            for (const client of wss.clients) {
+              try {
+                client.terminate();
+              } catch {
+                // ignore socket termination errors during forced drain
+              }
+            }
+            finish();
+          }, timeoutMs);
+          timer.unref?.();
+
+          wss.close(() => {
+            finish();
+          });
+        });
+      })();
+
+      return closePromise;
     },
   };
 }
